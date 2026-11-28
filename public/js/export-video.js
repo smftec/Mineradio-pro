@@ -190,17 +190,13 @@ export function startExport(lv) {
     unregTrack?.(); unregQueueEnd?.();
     try { stream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
     const blob = new Blob(chunks, { type: mime || 'video/webm' });
+    chunks.length = 0; // 尽早释放:blob 已持有数据,不再叠加一份
     if (!blob.size) { toast('录制内容为空,导出失败', 4000); return; }
-    // blob → dataURL → 主进程直接写入下载目录(绕过 <a download> 的不确定性)
-    const dataUrl = await new Promise((res) => {
-      const fr = new FileReader();
-      fr.onload = () => res(fr.result);
-      fr.readAsDataURL(blob);
-    });
-    const b64 = dataUrl.split(',')[1] || '';
+    // blob → Uint8Array(结构化克隆过 IPC,无 base64 的 33% 膨胀与 dataURL 字符串副本)
+    const bytes = new Uint8Array(await blob.arrayBuffer());
     const filename = `Mineradio-${track.title || 'video'}-${new Date().toISOString().slice(0, 10)}.webm`;
     try {
-      const r = await api.invoke('export:saveVideo', b64, filename);
+      const r = await api.invoke('export:saveVideo', bytes, filename);
       toast(r.ok ? `视频已保存:${r.path}` : `导出失败:${r.reason}`, 6000, r.ok ? 'success' : null);
     } catch (err) {
       toast('导出失败:' + (err?.message || err), 6000);

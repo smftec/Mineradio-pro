@@ -441,7 +441,14 @@
       if (active) attachFrameActivity();
     });
     mount.appendChild(frame);
+    armLoadWatchdog();
+  }
+  // 加载看门狗:20s 未就绪判失败(重建路径);切回 Mineradio 时摘除、再进 Folia 时重新武装,
+  // 避免后台加载完成却被标记失败(隐藏 mount 上残留错误状态,下次进入误走重建分支)
+  function armLoadWatchdog() {
+    if (loadTimer) global.clearTimeout(loadTimer);
     loadTimer = global.setTimeout(function () {
+      loadTimer = 0;
       if (!ready) { loadFailed = true; updateStatus('Folia 界面未能加载。可以切回 Mineradio 后重试。', true); }
     }, 20000);
   }
@@ -670,7 +677,12 @@
       else global.localStorage.setItem(MODE_KEY, active ? 'folia' : 'mineradio');
     } catch (_error) {}
     event('visibility', { active: active }); stopTimers();
-    if (!active) trackPageIndexes = new WeakMap();
+    if (!active) {
+      trackPageIndexes = new WeakMap();
+      if (loadTimer) { global.clearTimeout(loadTimer); loadTimer = 0; } // 离开 Folia:后台加载不再被误判失败
+    } else if (frame && !ready && !loadTimer) {
+      armLoadWatchdog(); // 再进 Folia 且仍未就绪:重新武装看门狗
+    }
     if (active) { tick(); audioTick(); if (frame) frame.focus(); }
     return getState();
   }
@@ -934,7 +946,12 @@
     var data = message.data;
     if (!data || data.channel !== CHANNEL || data.version !== VERSION || data.type !== 'request') return;
     if (typeof data.id !== 'string' || !data.id || data.id.length > 160 || typeof data.method !== 'string') return;
-    if (inFlight.has(data.id) || inFlight.size >= 64) return;
+    if (inFlight.has(data.id)) return; // 同 id 已在处理中:响应由首次调用发出
+    if (inFlight.size >= 64) {
+      // 过载立即回 BUSY:静默丢弃会让子界面干等 60s 超时
+      post({ type: 'response', id: data.id, ok: false, error: { code: 'BUSY', message: uiText('播放器繁忙,请稍后重试') } });
+      return;
+    }
     if (!ready) {
       ready = true; loadFailed = false; if (loadTimer) global.clearTimeout(loadTimer); loadTimer = 0;
       updateStatus('', false); event('visibility', { active: active });

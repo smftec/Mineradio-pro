@@ -264,9 +264,14 @@ export function registerIpc() {
       return { ok: false, reason: e.message };
     }
   });
-  ipcMain.handle('export:saveVideo', (_e, base64, filename) => {
+  ipcMain.handle('export:saveVideo', (_e, data, filename) => {
     try {
-      if (typeof base64 !== 'string' || !base64) return { ok: false, reason: '录制内容为空' };
+      // 支持 Uint8Array(结构化克隆,无 base64 的 33% 膨胀与多份字符串副本)与 base64 兼容
+      let buf;
+      if (data instanceof Uint8Array) buf = Buffer.from(data);
+      else if (typeof data === 'string' && data) buf = Buffer.from(data, 'base64');
+      else return { ok: false, reason: '录制内容为空' };
+      if (!buf.length) return { ok: false, reason: '录制内容为空' };
       const safe = String(filename).replace(/[\\/:*?"<>|]/g, '_');
       const dir = app.getPath('downloads');
       let path = join(dir, safe);
@@ -277,7 +282,7 @@ export function registerIpc() {
         const ext = dot > 0 ? safe.slice(dot) : '';
         for (let n = 2; existsSync(path); n++) path = join(dir, `${stem}(${n})${ext}`);
       }
-      writeFileSync(path, Buffer.from(base64, 'base64'));
+      writeFileSync(path, buf);
       return { ok: true, path };
     } catch (e) {
       return { ok: false, reason: e.message };
@@ -384,7 +389,7 @@ export function registerIpc() {
   });
 }
 
-let lastPlayerState = { trackId: null, playing: false, position: 0, duration: 0, queue: [], index: -1 };
+let lastPlayerState = { trackId: null, playing: false, position: 0, duration: 0 };
 
 function deepAssign(target, patch) {
   for (const [k, v] of Object.entries(patch || {})) {

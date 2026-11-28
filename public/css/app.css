@@ -133,7 +133,10 @@ body {
   width: 8px; height: 8px; border-radius: 50%;
   background: var(--accent2); box-shadow: 0 0 8px var(--accent2);
   animation: pulse 1.6s infinite;
+  /* 可见性门控(原本散落在文件后部):默认隐藏,仅在 has-update 态显示 */
+  display: none;
 }
+.update-badge.has-update .dot { display: block; }
 @keyframes pulse { 50% { opacity: .4; } }
 
 /* ============ 主体 ============ */
@@ -485,19 +488,19 @@ tr:hover .t-actions button { opacity: 1; }
 .lv-line.active {
   color: var(--text); font-size: 24px; font-weight: 650;
   transform: translateX(4px);
-  animation: lyr-in-3d .5s cubic-bezier(.16, .84, .32, 1.02), lyr-bob 5.6s ease-in-out .5s infinite;
+  animation: lyr-in-3d .9s cubic-bezier(.16, .84, .32, 1.02), lyr-bob-3d 5.6s ease-in-out .9s infinite;
 }
 /* 3D 进入(参考 Folia 舞台歌词)+ 轻微漂浮;--bx 由行索引注入制造错落 */
 @keyframes lyr-in-3d {
-  0% { opacity: 0; transform: translate3d(calc(var(--bx, 0px) + 30px), 26px, -160px) rotateX(24deg) rotateY(-14deg) scale(.82); filter: blur(10px) drop-shadow(0 4px 22px rgba(var(--accent2-rgb), .3)); }
+  0% { opacity: 0; transform: translate3d(calc(var(--bx, 0px) + 40px), 30px, -160px) rotateX(28deg) rotateY(-22deg) scale(.7); filter: blur(14px) drop-shadow(0 4px 22px rgba(var(--accent2-rgb), .3)); }
   55% { opacity: 1; filter: blur(0) drop-shadow(0 4px 22px rgba(var(--accent2-rgb), .22)); }
   100% { opacity: 1; transform: translate3d(calc(var(--bx, 0px) + 4px), 0, 0) rotateX(0) rotateY(0) scale(1); filter: blur(0); }
 }
-@keyframes lyr-bob {
-  0%, 100% { transform: translate3d(var(--bx, 0px), 0, 0) rotateX(0) rotateY(0) scale(1); }
-  25% { transform: translate3d(calc(var(--bx, 0px) + 5px), -5px, 0) rotateX(1.6deg) rotateY(-1.2deg) scale(1.008); }
-  50% { transform: translate3d(var(--bx, 0px), 3px, 0) rotateX(-1.2deg) rotateY(0) scale(.995); }
-  75% { transform: translate3d(calc(var(--bx, 0px) - 5px), -3px, 0) rotateX(1deg) rotateY(1.2deg) scale(1.003); }
+@keyframes lyr-bob-3d {
+  0%, 100% { transform: translate3d(var(--bx, 0px), 0, 0) rotateX(0deg) rotateY(0deg) scale(1); }
+  25% { transform: translate3d(calc(var(--bx, 0px) + 6px), -7px, 12px) rotateX(2deg) rotateY(-1.5deg) scale(1.01); }
+  50% { transform: translate3d(var(--bx, 0px), 3px, 0) rotateX(-1.5deg) rotateY(0deg) scale(.99); }
+  75% { transform: translate3d(calc(var(--bx, 0px) - 6px), -4px, 8px) rotateX(1.2deg) rotateY(1.5deg) scale(1.005); }
 }
 .lv-line.active .w-done { color: var(--accent2); text-shadow: 0 0 16px rgba(var(--accent2-rgb), .45); }
 .lv-line .word { transition: color .12s; }
@@ -843,20 +846,7 @@ body.desktop-shell.folia-interface-active #folia-interface { top: 44px !importan
   0% { opacity: 1; transform: translate3d(var(--bx, 0px), 0, 0) rotateX(0) rotateY(0) scale(1); filter: blur(0); }
   100% { opacity: 0; transform: translate3d(calc(var(--bx, 0px) + 60px), -40px, -120px) rotateX(-22deg) rotateY(18deg) scale(.78); filter: blur(10px); }
 }
-.lv-line.active {
-  animation: lyr-in-3d .9s cubic-bezier(.16, .84, .32, 1.02), lyr-bob-3d 5.6s ease-in-out .9s infinite;
-}
-@keyframes lyr-in-3d {
-  0% { opacity: 0; transform: translate3d(calc(var(--bx, 0px) + 40px), 30px, -160px) rotateX(28deg) rotateY(-22deg) scale(.7); filter: blur(14px) drop-shadow(0 4px 22px rgba(var(--accent2-rgb), .3)); }
-  55% { opacity: 1; filter: blur(0) drop-shadow(0 4px 22px rgba(var(--accent2-rgb), .22)); }
-  100% { opacity: 1; transform: translate3d(calc(var(--bx, 0px) + 4px), 0, 0) rotateX(0) rotateY(0) scale(1); filter: blur(0); }
-}
-@keyframes lyr-bob-3d {
-  0%, 100% { transform: translate3d(var(--bx, 0px), 0, 0) rotateX(0deg) rotateY(0deg) scale(1); }
-  25% { transform: translate3d(calc(var(--bx, 0px) + 6px), -7px, 12px) rotateX(2deg) rotateY(-1.5deg) scale(1.01); }
-  50% { transform: translate3d(var(--bx, 0px), 3px, 0) rotateX(-1.5deg) rotateY(0deg) scale(.99); }
-  75% { transform: translate3d(calc(var(--bx, 0px) - 6px), -4px, 8px) rotateX(1.2deg) rotateY(1.5deg) scale(1.005); }
-}
+/* .lv-line.active / lyr-in-3d / lyr-bob-3d 定义在歌词区(上方),此处为 v2.1 动效移植的退出帧 */
 
 /* Home 视觉漂移(未播放时)与卡片悬浮(±2px) */
 .home-visual.drift { animation: home-visual-drift 8.8s ease-in-out infinite; }
@@ -899,7 +889,15 @@ body.desktop-shell.folia-interface-active #folia-interface { top: 44px !importan
 .lv-toolbar .btn { font-size: 12.5px; padding: 7px 14px; }
 
 /* 详情 hero 头部(专辑/艺术家/流派/年代)— 沉浸式模糊背景 */
-.detail-hero { position: relative; overflow: hidden; }
+.detail-hero {
+  position: relative; overflow: hidden;
+  display: flex; gap: 28px; align-items: flex-end;
+  padding: 26px 28px; margin-bottom: 22px;
+  border-radius: 24px;
+  border: 1px solid rgba(var(--accent-rgb), .2);
+  background: linear-gradient(145deg, rgba(var(--accent-rgb), .14), rgba(255, 255, 255, .03) 55%, rgba(var(--accent2-rgb), .06));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07), 0 16px 50px rgba(0, 0, 0, .28);
+}
 .dh-blur {
   position: absolute; inset: -60px; z-index: 0;
   background-size: cover; background-position: center 30%;
@@ -917,14 +915,6 @@ body.desktop-shell.folia-interface-active #folia-interface { top: 44px !importan
 .dh-albums-head.songs { margin-top: 30px; }
 
 /* 唱片墙(CSS 3D 封面墙) */
-.detail-hero {
-  display: flex; gap: 28px; align-items: flex-end;
-  padding: 26px 28px; margin-bottom: 22px;
-  border-radius: 24px;
-  border: 1px solid rgba(var(--accent-rgb), .2);
-  background: linear-gradient(145deg, rgba(var(--accent-rgb), .14), rgba(255, 255, 255, .03) 55%, rgba(var(--accent2-rgb), .06));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07), 0 16px 50px rgba(0, 0, 0, .28);
-}
 .dh-art {
   width: 172px; height: 172px; border-radius: 18px; flex-shrink: 0;
   overflow: hidden; display: flex; align-items: center; justify-content: center;
@@ -1009,5 +999,3 @@ body.accent-pulse::after {
   transition: stroke-dashoffset .25s linear;
   filter: drop-shadow(0 0 5px rgba(var(--accent2-rgb), .25));
 }
-.update-badge .dot { display: none; }
-.update-badge.has-update .dot { display: block; }

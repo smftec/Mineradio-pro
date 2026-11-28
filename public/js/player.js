@@ -46,6 +46,8 @@ export const player = {
   },
 
   stateSnapshot() {
+    // 迷你窗口/桌面歌词只消费曲目元信息与进度。
+    // 队列数组已从载荷移除(全库 grep 确认零消费):否则每次音量拖动都会把整条队列克隆过 IPC
     return {
       trackId: this.current?.id || null,
       title: this.current?.title || '',
@@ -55,8 +57,6 @@ export const player = {
       playing: this.playing,
       position: this.position,
       duration: this.duration,
-      queue: this.queue.map((t) => t.id),
-      index: this.index,
     };
   },
 
@@ -502,8 +502,14 @@ export const player = {
     });
   },
   startSessionSaver() {
+    // 变更检测:暂停/无变化周期不再每 5 秒写一次盘(config.json 的 scheduleSave 会真正落盘)
+    let lastSig = '';
     setInterval(() => {
-      if (this.current) this.saveSession();
+      if (!this.current) return;
+      const sig = `${this.current.id}|${this.queue.length}|${this.index}|${Math.floor(this.position)}`;
+      if (sig === lastSig) return;
+      lastSig = sig;
+      this.saveSession();
     }, 5000);
   },
 };

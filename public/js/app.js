@@ -1083,7 +1083,12 @@ async function boot() {
     const spec = player.getSpectrum();
     if (spec) window.mpro.send('player:spec', Array.from(spec));
   }, 33);
+  // 音频偏好持久化(音量/循环/随机/速度的唯一落盘路径):变更检测,静止时不写盘
+  let lastAudioCfg = '';
   setInterval(() => {
+    const sig = [player.volume, player.crossfade, player.repeat, player.shuffle, player.getRate()].join('|');
+    if (sig === lastAudioCfg) return;
+    lastAudioCfg = sig;
     api.invoke('config:set', {
       volume: player.volume, crossfade: player.crossfade,
       repeat: player.repeat, shuffle: player.shuffle,

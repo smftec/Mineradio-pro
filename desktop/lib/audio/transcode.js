@@ -1,11 +1,16 @@
-// 转码管道:.ape(系统 ffmpeg)/ .dsf(自研解码)→ WAV 缓存 → 协议流式播放
+// 转码管道:.ape(系统 ffmpeg)/ .dsf(自研解码,worker 线程)→ WAV 缓存 → 协议流式播放
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, existsSync, statSync, readdirSync, unlinkSync, renameSync } from 'node:fs';
+import { mkdirSync, existsSync, statSync, readdirSync, unlinkSync, renameSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import { app } from 'electron';
 import { getStore } from '../store.js';
-import { dsfToWav, parseDsf } from './dsf-decoder.js';
+import { dsfToWav } from './dsf-decoder.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const DSF_SIZE_LIMIT = 512 * 1024 * 1024;
 
 const SUPPORTED_TRANSCODE = new Set(['.ape', '.dsf']);
 let ffmpegPath = null;
@@ -86,6 +91,41 @@ function pruneCache() {
   } catch { /* ignore */ }
 }
 
+// DSF 解码跑在 worker 线程:解码期间主进程(所有窗口/IPC/watcher)保持响应
+// worker 不可用(极端环境/asar 限制)时回退到主进程内联解码,功能不劣化
+let dsfWorker = null;
+function decodeDsf(filePath, tmpPath) {
+  return new Promise((resolve, reject) => {
+    if (!dsfWorker) {
+      try {
+        dsfWorker = new Worker(join(__dirname, 'dsf-worker.js'));
+        dsfWorker.on('error', () => { dsfWorker = null; }); // worker 崩溃后下次重建
+      } catch { dsfWorker = null; }
+    }
+    if (!dsfWorker) {
+      // 回退:主进程内联(功能不劣化,大文件会有短暂冻结)
+      try {
+        if (statSync(filePath).size > DSF_SIZE_LIMIT) throw new Error('DSD 文件过大(超过 512MB),暂不支持转码播放');
+        const wav = dsfToWav(readFileSync(filePath));
+        writeFileSync(tmpPath, wav);
+        resolve(wav.length);
+      } catch (e) { reject(e); }
+      return;
+    }
+    const timer = setTimeout(() => {
+      dsfWorker.removeListener('message', onMsg);
+      dsfWorker.removeListener('error', onErr);
+      reject(new Error('DSF 解码超时'));
+    }, 180000);
+    const cleanup = () => { clearTimeout(timer); dsfWorker.removeListener('message', onMsg); dsfWorker.removeListener('error', onErr); };
+    const onMsg = (m) => { cleanup(); m.ok ? resolve(m.size) : reject(new Error(m.error)); };
+    const onErr = (e) => { cleanup(); dsfWorker = null; reject(e); };
+    dsfWorker.on('message', onMsg);
+    dsfWorker.on('error', onErr);
+    dsfWorker.postMessage({ filePath, tmpPath, sizeLimit: DSF_SIZE_LIMIT });
+  });
+}
+
 // 转码到缓存 WAV;返回 { wavPath, size } 或 null(无需转码/失败)
 export async function transcodeToWav(filePath, ext) {
   const ext2 = ext.toLowerCase();
@@ -101,13 +141,8 @@ export async function transcodeToWav(filePath, ext) {
   const tmp = out + '.tmp';
   try {
     if (ext2 === '.dsf') {
-      // 自研 DSF 解码(DSD → PCM WAV);上限保护:DSD 全量解码在主进程同步执行,防 OOM
-      const { readFileSync, writeFileSync, statSync: stSync } = await import('node:fs');
-      if (stSync(filePath).size > 512 * 1024 * 1024) {
-        throw new Error('DSD 文件过大(超过 512MB),暂不支持转码播放');
-      }
-      const wav = dsfToWav(readFileSync(filePath));
-      writeFileSync(tmp, wav);
+      // 自研 DSF 解码(DSD → PCM WAV),worker 线程执行
+      await decodeDsf(filePath, tmp);
     } else if (ext2 === '.ape') {
       const ff = detectFfmpeg();
       if (!ff) throw Object.assign(new Error('未检测到系统 ffmpeg,无法播放 APE 文件。请安装 ffmpeg 后重启应用。'), { code: 'NO_FFMPEG' });
@@ -142,4 +177,4 @@ export function transcodeKindOf(filePath) {
   return SUPPORTED_TRANSCODE.has(ext) ? ext : null;
 }
 
-void parseDsf; void dirname;
+

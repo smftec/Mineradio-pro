@@ -346,8 +346,11 @@
   window.switchInterface = function () { /* Folia → Mineradio 由宿主按钮处理 */ };
 
   // ---------- 跟踪播放器事件 ----------
+  var startAttempts = 0;
   function startTracking() {
-    var p = P(); if (!p) { setTimeout(startTracking, 200); return; }
+    var p = P();
+    // 轮询上限 50 次(10s):player 永远不就绪时不再无限轮询
+    if (!p) { if (++startAttempts < 50) setTimeout(startTracking, 200); return; }
     p.on('queue', rebuildQueueGlobals);
     p.on('track', function () {
       rebuildQueueGlobals();
