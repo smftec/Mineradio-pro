@@ -4,7 +4,8 @@
 //    (project.json + index.html,使用 WE 注入的 wallpaperRegisterAudioListener 音频 API 驱动)
 import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { app } from 'electron';
+import electron from 'electron';
+const { app, shell } = electron;
 
 const WE_PATHS = [
   join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Steam', 'steamapps', 'common', 'wallpaper_engine'),
@@ -221,7 +222,6 @@ let _last = performance.now();
 export function openWallpaperEngineProjects() {
   const we = detectWallpaperEngine();
   if (!we.found) return { ok: false };
-  const { shell } = require('electron');
   shell.openPath(we.projectsDir);
   return { ok: true, path: we.projectsDir };
 }

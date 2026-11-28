@@ -51,14 +51,15 @@ export async function importBackup(parentWin) {
     return { ok: false, reason: '备份来自更新版本的应用,请先升级' };
   }
 
-  if (payload.library && payload.library.tracks) stores.library.data = payload.library;
-  if (payload.playlists && payload.playlists.lists) stores.playlists.data = payload.playlists;
-  if (payload.stats && payload.stats.tracks) stores.stats.data = payload.stats;
+  // 以当前版本的 defaults 打底,再覆盖备份值:旧版本备份缺新键时保证结构完整
+  if (payload.library && payload.library.tracks) stores.library.data = Object.assign(structuredClone(stores.library.defaults), payload.library);
+  if (payload.playlists && payload.playlists.lists) stores.playlists.data = Object.assign(structuredClone(stores.playlists.defaults), payload.playlists);
+  if (payload.stats && payload.stats.tracks) stores.stats.data = Object.assign(structuredClone(stores.stats.defaults), payload.stats);
   if (payload.config) {
     // 恢复设置但保留当前更新源配置(避免意外改掉发布仓库相关状态)
     const customUrl = getStore('config').data.update?.customUrl;
     const skipped = getStore('config').data.update?.skippedVersion;
-    stores.config.data = { ...payload.config };
+    stores.config.data = Object.assign(structuredClone(stores.config.defaults), payload.config);
     if (!stores.config.data.update) stores.config.data.update = {};
     if (customUrl) stores.config.data.update.customUrl = customUrl;
     if (skipped) stores.config.data.update.skippedVersion = skipped;
