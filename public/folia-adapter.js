@@ -30,6 +30,7 @@
       songWrappers.set(id, w);
     }
     // 字段同步(浅更新,保持身份)
+    w.type = 'local'; // 宿主 findSong/queueTrackChange 等校验 song.type === 'local',缺失即 TRACK_NOT_FOUND
     w.name = track.title; w.title = track.title;
     w.artist = track.artist; w.albumArtist = track.albumArtist || track.artist;
     w.album = track.album;
@@ -52,12 +53,39 @@
     rebuildQueueGlobals();
     favorites = (S().config && S().config.favorites ? S().config.favorites : []).slice();
   }
+  var lastBuiltQueueIds = []; // 最近一次由真实播放器重建的队列快照(识别宿主的主动编辑,避免覆盖 shuffle 等播放器侧动作)
+
   function rebuildQueueGlobals() {
     var p = P(); if (!p) return;
     window.playQueue = (p.queue || []).map(function (t) { return toSong(t); });
     window.currentIdx = p.index;
     window.currentLocalSong = p.current ? toSong(p.current) : null;
+    lastBuiltQueueIds = (p.queue || []).map(function (t) { return t.id; });
     queueRevision++;
+  }
+
+  // 宿主把 global.playQueue 当作权威可编辑队列(追加/整队替换后经 markQueueContentChanged 通知)。
+  // 对比快照:确有宿主编辑才回灌真实播放器(与播放器侧 shuffle 等动作不冲突),否则仅按播放器重建。
+  function syncHostQueueIfEdited() {
+    var p = P(), s = S();
+    if (!p || !s) return;
+    var hostIds = (window.playQueue || []).map(function (ref) { return ref && ref.__trackId; });
+    var edited = hostIds.length !== lastBuiltQueueIds.length
+      || hostIds.some(function (id, i) { return id !== lastBuiltQueueIds[i]; });
+    if (!edited) { rebuildQueueGlobals(); return; }
+    var tracks = hostIds.map(function (id) { return id ? s.trackById(id) : null; }).filter(Boolean);
+    if (tracks.length) {
+      p.queue = tracks;
+      var curIdx = typeof window.currentIdx === 'number' ? window.currentIdx : -1;
+      if (p.current) {
+        var ci = tracks.findIndex(function (t) { return t.id === p.current.id; });
+        p.index = ci >= 0 ? ci : Math.min(Math.max(curIdx, 0), tracks.length - 1);
+      } else {
+        p.index = Math.min(Math.max(curIdx, -1), tracks.length - 1);
+      }
+      p._emit('queue', {}); // 主窗队列视图同步刷新
+    }
+    rebuildQueueGlobals();
   }
 
   // ---------- 播放状态函数 ----------
@@ -70,6 +98,7 @@
   window.togglePlay = function () { var p = P(); if (p) p.toggle(); };
   window.nextTrack = function () { var p = P(); if (p) p.next(false); };
   window.prevTrack = function () { var p = P(); if (p) p.prev(); };
+  // 宿主编辑已由 markQueueContentChanged 回灌真实队列,这里直接在真实队列上起播
   window.playQueueAt = function (index) { var p = P(); if (p && index >= 0 && index < p.queue.length) p.playTrackAt(index); };
   window.setVolume = function (v) {
     v = Math.max(0, Math.min(1, Number(v) || 0));
@@ -94,7 +123,8 @@
     els.forEach(function (el) { if (el) el.playbackRate = Math.max(0.25, Math.min(4, Number(rate) || 1)); });
   };
   window.shufflePlayQueueOnce = function () { var p = P(); if (p) p.setShuffle(true); };
-  window.markQueueContentChanged = function () { rebuildQueueGlobals(); };
+  // 宿主每次队列编辑后必经此入口(queueEdited → markQueueContentChanged):条件回灌
+  window.markQueueContentChanged = function () { syncHostQueueIfEdited(); };
   window.savePlaybackSession = function () { var p = P(); if (p && p.saveSession) p.saveSession(); };
   window.schedulePlaybackProgressUi = function () { /* 无独立进度 UI */ };
   window.selectLocalPlaybackPlaylistSource = function (id) { window.localLibraryPlaybackSelection = id || 'library'; };

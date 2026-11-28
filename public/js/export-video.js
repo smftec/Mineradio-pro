@@ -143,6 +143,9 @@ export function startExport(lv) {
 
   exporting = true;
   window.__exportActive = true; // 歌词视图关闭时据此先停止导出,避免停止按钮随视图销毁
+  // 按钮进入"停止导出"态(恢复由 restoreBtn 在 onstop/onerror 中执行)
+  const startBtn = document.getElementById('lv-export');
+  if (startBtn) { startBtn.textContent = '■ 停止导出'; startBtn.onclick = () => window.__stopExport?.(); }
 
   // 曲目结束/切歌/队列自然结束自动停止
   let unregTrack = null;
@@ -175,8 +178,10 @@ export function startExport(lv) {
     restoreBtn();
   };
 
+  let recErrSeen = null;
   rec.onerror = (e) => {
-    console.error('[export] recorder error:', e.error?.message || e.error);
+    recErrSeen = String(e.error?.message || e.error).slice(0, 200);
+    console.error('[export] recorder error:', recErrSeen);
     cancelAnimationFrame(raf);
     clearInterval(checkEnd);
     unregTrack?.(); unregQueueEnd?.();
@@ -190,8 +195,10 @@ export function startExport(lv) {
     unregTrack?.(); unregQueueEnd?.();
     try { stream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
     const blob = new Blob(chunks, { type: mime || 'video/webm' });
+    console.log('[export] stopped. chunks:', chunks.length, 'bytes:', blob.size, 'mime:', mime || 'default', 'recErrorSeen:', recErrSeen);
     chunks.length = 0; // 尽早释放:blob 已持有数据,不再叠加一份
-    if (!blob.size) { toast('录制内容为空,导出失败', 4000); return; }
+    // 最小尺寸哨兵:几字节的"成品"(窗口被遮挡时仅采集到极少量数据)不再写出损坏文件
+    if (blob.size < 1024) { toast('录制内容过短,导出失败(窗口被遮挡时视频帧不采集,请在可见窗口录制)', 6000); return; }
     // blob → Uint8Array(结构化克隆过 IPC,无 base64 的 33% 膨胀与 dataURL 字符串副本)
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const filename = `Mineradio-${track.title || 'video'}-${new Date().toISOString().slice(0, 10)}.webm`;

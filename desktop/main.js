@@ -70,6 +70,10 @@ if (!gotLock) {
       initStores();
       console.log('[boot] ipc…');
       registerIpc();
+      // 更新模块先于建窗初始化:update:check IPC 可能在渲染层启动后立刻到达,
+      // 若 ready 尚未置位会被静默吞掉,设置页转圈卡死(emit 遍历窗口,提前初始化无副作用)
+      console.log('[boot] updater…');
+      initUpdater({ autoCheckDelayMs: 10_000 });
       // 先建窗再加载曲库:曲库存在性检查是同步 IO(existsSync 逐条),
       // 大曲库/网络盘时放在建窗之前会让用户盯着白屏等数十秒
       console.log('[boot] window…');
@@ -100,9 +104,6 @@ if (!gotLock) {
         }, 1500);
       }
       console.log('[boot] updater…');
-
-      // 更新模块(启动 10s 后静默检查,可由设置关闭)
-      initUpdater({ autoCheckDelayMs: 10_000 });
 
       // 全局媒体键(可由设置关闭)
       const { applyMediaKeys } = await import('./lib/shortcuts.js');
