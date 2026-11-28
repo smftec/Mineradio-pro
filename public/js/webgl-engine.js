@@ -122,7 +122,8 @@ export class ShaderEngine {
     const c = this.canvas;
     // 分辨率同步(DPR 档位,性能保护)
     const dpr = Math.min(window.devicePixelRatio || 1, this._dprCap || 1.5);
-    const w = Math.floor(c.clientWidth * dpr), h = Math.floor(c.clientHeight * dpr);
+    // 硬上限:CSS 尺寸异常或 DPR 极端时保护显存(canvas 尺寸直接吃满 clientWidth×dpr)
+    const w = Math.min(Math.floor(c.clientWidth * dpr), 8192), h = Math.min(Math.floor(c.clientHeight * dpr), 8192);
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; gl.viewport(0, 0, w, h); }
 
     // 频谱 → uniform 纹理(32 bins 对数分段;缓冲复用,每帧不再分配)

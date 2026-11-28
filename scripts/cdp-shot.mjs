@@ -6,7 +6,7 @@ let want = 'Mineradio pro';
 const pi = process.argv.indexOf('--page');
 if (pi > 0) want = process.argv[pi + 1];
 
-const list = await (await fetch('http://127.0.0.1:9222/json')).json();
+const list = await (await fetch((process.env.MPRO_CDP || 'http://127.0.0.1:9222') + '/json')).json();
 const pages = list.filter((t) => t.type === 'page');
 const page = pages.find((t) => (t.title || '') === want)
   || pages.find((t) => (t.title || '').includes(want))

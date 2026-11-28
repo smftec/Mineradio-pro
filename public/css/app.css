@@ -884,7 +884,9 @@ body.desktop-shell.folia-interface-active #folia-interface { top: 44px !importan
   100% { opacity: 0; transform: translateX(24px) translateY(12px) scale(.97); filter: blur(6px); }
 }
 
-.lv-visual { position: absolute; inset: 0; z-index: 1; opacity: .9; }
+/* canvas 是替换元素:inset:0 不会拉伸,必须显式 width/height;
+   否则引擎按 clientWidth×dpr 回写画布尺寸,属性变大反撑布局,每帧 ×dpr 失控反馈 */
+.lv-visual { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; opacity: .9; }
 .lv-toolbar { position: absolute; top: 18px; right: 22px; z-index: 3; display: flex; gap: 8px; }
 .lv-toolbar .btn { font-size: 12.5px; padding: 7px 14px; }
 

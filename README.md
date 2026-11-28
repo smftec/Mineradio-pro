@@ -4,6 +4,13 @@
 
 ## 更新日志
 
+### v3.13.0(收尾两项遗留 + 修复 WebGL 可视化失控画布)
+- **修复:歌词视图 WebGL 可视化失控画布(自 v2.4 起实际不可见)** — `.lv-visual` 仅有 `inset:0` 无显式宽高,canvas 作为替换元素不被拉伸;引擎每帧按 `clientWidth×dpr` 回写画布尺寸 → 属性变大反撑布局,每帧 ×1.5 失控,实测画布被撑到 32805×18450(应约 1920×1035),16 个着色器模式渲染在巨画布左上角、视觉上近乎全黑。补显式 `width/height:100%` + 引擎侧 8192 硬上限;修复后 tilt 透视网格/频谱墙/地平线辉光完整呈现(截图证据 audit/tilt-*.png)
+- **folia-host.css 死规则清理:80 → 21 行** — 逐条核实 index.html 与 JS 动态创建路径均不存在后删除 60 行(desktop-window-shell / desktop-titlebar / folia-titlebar-controls / folia-floating-* / fullscreen-diy-zone / top-right / update-modal 等);主 UI 隐藏实际由 app.css 的 `body.folia-interface-active #playerbar/#body/#toast-wrap` 承担;Folia 激活态截图 + RPC 20 项断言全绿佐证零回归
+- **shaders.js 死 GLSL 清理**(A/B 截图判定):hanabi 的 `age` 变量计算后从未使用;tilt 的 `lit` 项被 `*.0` 整体清零且只被自身消费(启用态实验截图显示粗颗粒条纹劣于现有平滑频谱墙,维持现有行为、删除死代码);其余 22 处 `*.0` 形态均为正常小数乘法,逐一排除
+- **CDP 调试端口可配置**:`MPRO_DEBUG_PORT`(默认 9222)——9222 被本机其他调试目标(如带代理的 Chrome)占用时不再冲突;探针脚本同步支持 `MPRO_CDP`
+- 回归:q1/q2/q5 全过;tilt 渲染画布 1920×1035 正常;Folia E2E 20/20
+
 ### v3.12.0(Folia 端到端打通 + 自动更新竞态 + 导出补漏)
 - **Folia 界面端到端验证**(真实宿主 RPC 管道,20 项断言全绿):listPlaylists / createPlaylist / play / addToQueue / toggleLike / addToPlaylist / switchPlaylist / seek / getLyrics 全链路
 - 修复:**song 包装缺 `type: 'local'`** — 宿主 findSong 校验必查,缺失导致 Folia 内点歌/入队/收藏全部 TRACK_NOT_FOUND(v3.10 只验了适配器表面,本轮经真实管道才暴露)

@@ -23,7 +23,9 @@ if (!app.isPackaged) {
 }
 // 自动化验证:显式设置 MPRO_DEBUG=1 时开启 CDP 端口(dev 与安装版均可)
 if (process.env.MPRO_DEBUG) {
-  app.commandLine.appendSwitch('remote-debugging-port', '9222');
+  // 端口可配置:9222 可能被本机其他调试目标占用
+  const debugPort = Number(process.env.MPRO_DEBUG_PORT) || 9222;
+  app.commandLine.appendSwitch('remote-debugging-port', String(debugPort));
 }
 
 protocol.registerSchemesAsPrivileged([

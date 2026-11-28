@@ -111,7 +111,6 @@ void main(){
   // 三个历史节拍的爆发环
   for(int k=0;k<3;k++){
     float bk=u_beatCount-float(k);
-    float age=u_beat-bk*.0;
     float bt=u_time-bk*.75;
     if(bt<0.||bt>2.2)continue;
     float burstR=bt*.55*(1.+hash(vec2(bk,3.))*.4);
@@ -293,8 +292,6 @@ void main(){
   float inWall=step(wallY-.18,uv.y)*step(uv.y,wallY);
   float bars=step(.5,fract(uv.x*64.));
   float wallH=col*.9;
-  float lit=step(1.-wallH*.9,fract(uv.y*30.))*inWall;
-  col3+=theme(uv.x)*lit*1.2*inWall*.0;
   col3+=theme(.5)*inWall*wallH*.9;
   // 地平线辉光
   col3+=theme(.7)*exp(-abs(uv.y-horizon)*24.)*(.3+u_all*.7);
