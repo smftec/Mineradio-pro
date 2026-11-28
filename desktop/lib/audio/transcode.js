@@ -54,6 +54,12 @@ function cachePath(filePath) {
 function pruneCache() {
   try {
     const dir = cacheDir();
+    // 先清理崩溃残留的 .tmp(转码中断孤儿文件)
+    for (const f of readdirSync(dir)) {
+      if (f.endsWith('.tmp')) {
+        try { unlinkSync(join(dir, f)); } catch { /* ignore */ }
+      }
+    }
     const files = readdirSync(dir).filter((f) => f.endsWith('.wav'))
       .map((f) => {
         const fp = join(dir, f);

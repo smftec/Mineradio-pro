@@ -51,6 +51,7 @@ export const player = {
       title: this.current?.title || '',
       artist: this.current?.artist || '',
       cover: this.current?.cover || null,
+      thumb: this.current?.thumb || null,
       playing: this.playing,
       position: this.position,
       duration: this.duration,

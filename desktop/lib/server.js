@@ -3,8 +3,6 @@
 import http from 'node:http';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { join, extname, normalize } from 'node:path';
-import { getStore } from './store.js';
-import { isAllowedMediaPath } from './library.js';
 import { getCoverDir } from './metadata.js';
 
 let server = null;
@@ -42,7 +40,8 @@ export function startServer(publicRoot) {
       if (pathname === '/api/cover') {
         const p = u.searchParams.get('path') || '';
         const coverDir = (getCoverDir() || '').toLowerCase();
-        if (!p || !coverDir || !p.toLowerCase().startsWith(coverDir.toLowerCase())) {
+        // 前缀必须带分隔符,避免 covers-evil 同级目录绕过
+        if (!p || !coverDir || !p.toLowerCase().startsWith(coverDir + '\\')) {
           res.writeHead(403); res.end('forbidden'); return;
         }
         if (!existsSync(p)) { res.writeHead(404); res.end('not found'); return; }
@@ -57,7 +56,10 @@ export function startServer(publicRoot) {
       // 根 → index.html
       if (pathname === '/') pathname = '/index.html';
       const file = safeJoin(publicRoot, pathname);
-      if (!file.startsWith(publicRoot) || !existsSync(file) || !statSync(file).isFile()) {
+      // 前缀必须带分隔符 + 拒绝 null 字节
+      if (!file.toLowerCase().startsWith(publicRoot.toLowerCase() + '\\')
+        || file.includes('\u0000')
+        || !existsSync(file) || !statSync(file).isFile()) {
         res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('not found'); return;
       }
       res.writeHead(200, {
@@ -69,6 +71,7 @@ export function startServer(publicRoot) {
       try { res.writeHead(500); res.end('error'); } catch { /* ignore */ }
     }
   });
+  server.on('error', (e) => console.error('[server]', e.message));
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
       port = server.address().port;

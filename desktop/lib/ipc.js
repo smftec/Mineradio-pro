@@ -332,6 +332,8 @@ let lastPlayerState = { trackId: null, playing: false, position: 0, duration: 0,
 
 function deepAssign(target, patch) {
   for (const [k, v] of Object.entries(patch || {})) {
+    // 防原型污染:__proto__ 等危险键直接跳过(歌词等第三方数据会进入渲染端)
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
     if (v && typeof v === 'object' && !Array.isArray(v) && typeof target[k] === 'object' && target[k] !== null) {
       deepAssign(target[k], v);
     } else {

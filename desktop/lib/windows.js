@@ -37,14 +37,21 @@ function forwardConsole(win) {
       console.error('[preload-error]', path, err?.message);
     });
   }
-  // 渲染进程崩溃自动恢复(非正常退出时重载)
+  // 渲染进程崩溃自动恢复(非正常退出时重载;60 秒内最多 3 次,防止崩溃风暴)
+  let crashCount = 0;
+  let crashWindowStart = 0;
   win.webContents.on('render-process-gone', (_e, details) => {
     console.error('[renderer-gone]', details.reason);
-    if (details.reason !== 'clean-exit') {
-      setTimeout(() => {
-        if (!win.isDestroyed()) win.webContents.reload();
-      }, 800);
+    if (details.reason === 'clean-exit') return;
+    const now = Date.now();
+    if (now - crashWindowStart > 60000) { crashWindowStart = now; crashCount = 0; }
+    if (++crashCount > 3) {
+      console.error('[renderer-gone] 崩溃超过 3 次/60s,停止自动重载');
+      return;
     }
+    setTimeout(() => {
+      if (!win.isDestroyed()) win.webContents.reload();
+    }, 800);
   });
 }
 

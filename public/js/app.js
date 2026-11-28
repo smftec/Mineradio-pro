@@ -988,8 +988,11 @@ async function boot() {
       const cur = tracks[player.index];
       if (cur) {
         player.current = cur;
+        player.duration = cur.duration || 0;
         updatePlaybarTrack(cur);
         $('pb-dur').textContent = fmtTime(cur.duration || 0);
+        // 推送初始状态:迷你播放器/桌面歌词窗口打开时即显示恢复的曲目
+        window.mpro.send('player:state', player.stateSnapshot());
       }
     }
   }

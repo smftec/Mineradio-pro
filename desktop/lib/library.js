@@ -253,9 +253,10 @@ export function removeFolder(folder) {
   const store = getStore('library');
   store.data.folders = (store.data.folders || []).filter((f) => f !== folder);
   store.scheduleSave();
-  // 移除该文件夹下的曲目
+  // 移除该文件夹下的曲目(带分隔符比较,避免误删 C:\MusicX 同前缀目录)
+  const normFolder = folder.toLowerCase().replace(/[\\/]+$/, '') + '\\';
   for (const [id, t] of [...tracks]) {
-    if (t.path.startsWith(folder)) {
+    if (t.path.toLowerCase().startsWith(normFolder)) {
       tracks.delete(id);
       delete store.data.tracks[id];
     }
