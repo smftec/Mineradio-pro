@@ -1,6 +1,12 @@
 // window.mpro API 封装
 export const api = window.mpro;
 
+// preload 失效(路径/异常)时不再静默白屏:给出可见诊断后中止模块图
+if (!api) {
+  document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;color:#f0b5bb;font:600 15px sans-serif">预加载脚本(preload)未能初始化 — 应用无法启动。请检查安装完整性或重新安装。</div>';
+  throw new Error('window.mpro is unavailable: preload failed to initialize');
+}
+
 export const appInfo = await api.invoke('app:info');
 
 export function mediaUrl(path) {
