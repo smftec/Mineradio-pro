@@ -4,8 +4,8 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 const INVOKE_CHANNELS = new Set([
   'app:info',
   'lib:pickFolder', 'lib:pickFiles', 'lib:addFolder', 'lib:addFiles',
-  'lib:getAll', 'lib:getFolders', 'lib:removeFolder', 'lib:rescan', 'lib:isScanning', 'lib:reveal', 'lib:pickCover',
-  'lyrics:get', 'media:url', 'player:getState',
+  'lib:getAll', 'lib:getFolders', 'lib:removeFolder', 'lib:rescan', 'lib:reveal', 'lib:pickCover',
+  'lyrics:get', 'player:getState',
   'pl:list', 'pl:create', 'pl:rename', 'pl:remove', 'pl:addTracks', 'pl:removeTrack', 'pl:reorder',
   'stats:record', 'stats:progress', 'stats:position', 'stats:all', 'stats:clearHistory', 'stats:reset',
   'config:get', 'config:set', 'app:setLoginItem', 'app:getLoginItem',
@@ -30,7 +30,7 @@ contextBridge.exposeInMainWorld('mpro', {
   },
   send(channel, ...args) {
     if (!['player:state', 'player:tick', 'player:spec', 'player:command', 'win:minimize', 'win:maximize', 'win:close',
-      'mini:open', 'mini:close', 'mini:setOnTop', 'mini:restore', 'mini:collapse', 'mini:expand',
+      'mini:open', 'mini:setOnTop', 'mini:restore', 'mini:collapse', 'mini:expand',
       'dl:show', 'dl:hide', 'dl:lock', 'dl:config'].includes(channel)) {
       throw new Error('channel not allowed: ' + channel);
     }

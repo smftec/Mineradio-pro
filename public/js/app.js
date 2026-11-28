@@ -785,11 +785,25 @@ state.showTrackMenu = function (e, track, playlistId) {
             for (const t of state.tracks) {
               if ((t.album || '未知专辑') === albumKey) { t.cover = r.path; t.thumb = ''; }
             }
+            state.config.customCovers ||= {};
+            state.config.customCovers[albumKey] = r.path; // 镜像主进程状态:移除入口立即出现在右键菜单
             state.render();
           } else if (r.reason) toast('设置失败:' + r.reason, 4000);
         }).catch((err) => toast('设置失败:' + (err?.message || err), 4000));
       });
-    } },
+    } });
+  // 自定义封面存在时提供移除入口(此前只能设置不能撤销;主进程重解析恢复内嵌封面并广播)
+  const albumKeyForMenu = track.album || '未知专辑';
+  if (state.config.customCovers && state.config.customCovers[albumKeyForMenu]) {
+    items.push({
+      label: '移除自定义封面', icon: 'remove', act: async () => {
+        const r = await api.invoke('cover:customRemove', albumKeyForMenu);
+        if (r.ok) toast(`已移除专辑「${albumKeyForMenu}」的自定义封面`);
+        else if (r.reason) toast('移除失败:' + r.reason, 4000);
+      },
+    });
+  }
+  items.push(
     { label: '打开文件位置', icon: 'folder', act: () => api.invoke('lib:reveal', track.path) });
 
   menu.innerHTML = items.map((it, i) =>

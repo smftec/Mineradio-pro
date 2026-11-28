@@ -9,7 +9,6 @@ import * as library from './library.js';
 import { getLyrics } from './lyrics.js';
 import * as playlists from './playlists.js';
 import * as stats from './stats.js';
-import { mediaUrl } from './protocol.js';
 import { mountWallpaper, unmountWallpaper, isMounted, diagWindows } from './wallpaper.js';
 import * as updater from './updater.js';
 import { applyMediaKeys } from './shortcuts.js';
@@ -66,11 +65,6 @@ export function registerIpc() {
     createMiniWindow();
     if (bounds && main && !main.isDestroyed()) main.hide();
   });
-  ipcMain.on('mini:close', () => {
-    closeMiniWindow();
-    const main = windows.main;
-    if (main && !main.isDestroyed()) main.show();
-  });
   ipcMain.on('mini:setOnTop', (_e, onTop) => {
     getStore('config').data.mini.onTop = !!onTop;
     getStore('config').scheduleSave();
@@ -112,7 +106,6 @@ export function registerIpc() {
     const folders = getStore('library').data.folders || [];
     return library.scanFolders(folders);
   });
-  ipcMain.handle('lib:isScanning', () => library.isScanning());
   ipcMain.handle('lib:reveal', (_e, filePath) => {
     if (typeof filePath === 'string' && filePath) shell.showItemInFolder(filePath);
     return true;
@@ -120,7 +113,6 @@ export function registerIpc() {
 
   // ---- 播放 / 歌词 ----
   ipcMain.handle('lyrics:get', (_e, trackId) => getLyrics(library.getTrack(trackId)));
-  ipcMain.handle('media:url', (_e, filePath) => mediaUrl(filePath));
   // 迷你播放器 / 桌面歌词窗口:取当前曲目信息
   ipcMain.handle('player:getState', () => lastPlayerState);
   ipcMain.on('player:state', (e, state) => {
@@ -322,10 +314,25 @@ export function registerIpc() {
       return { ok: true, path: dest };
     } catch (e) { return { ok: false, reason: e.message }; }
   });
-  ipcMain.handle('cover:customRemove', (_e, albumKey) => {
-    const cfg = getStore('config').data;
-    if (cfg.customCovers) { delete cfg.customCovers[albumKey]; getStore('config').scheduleSave(); }
-    return { ok: true };
+  ipcMain.handle('cover:customRemove', async (_e, albumKey) => {
+    try {
+      if (typeof albumKey !== 'string' || !albumKey
+        || albumKey === '__proto__' || albumKey === 'constructor' || albumKey === 'prototype') {
+        return { ok: false, reason: '无效的专辑名' };
+      }
+      const cfg = getStore('config').data;
+      if (!cfg.customCovers || !cfg.customCovers[albumKey]) return { ok: true, removed: false };
+      delete cfg.customCovers[albumKey];
+      getStore('config').scheduleSave();
+      // 恢复原始封面:重新解析该专辑全部曲目(内嵌封面经 metadata 缓存,代价可接受)
+      for (const t of library.allTracks()) {
+        if ((t.album || '未知专辑') === albumKey) await library.reindexTrack(t.path);
+      }
+      broadcast('library:changed', { tracks: library.tracksForUi() });
+      return { ok: true, removed: true };
+    } catch (e) {
+      return { ok: false, reason: e.message };
+    }
   });
   ipcMain.handle('app:checkFfmpeg', () => {
     resetFfmpegCache();

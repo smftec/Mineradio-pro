@@ -299,6 +299,11 @@ export function tracksForUi() {
   });
 }
 
+// 重新解析单曲(自定义封面移除后恢复内嵌封面)
+export async function reindexTrack(path) {
+  return indexFile(path, { silent: true });
+}
+
 export function getTrack(id) {
   return tracks.get(id) || null;
 }

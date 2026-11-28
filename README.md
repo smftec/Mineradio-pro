@@ -4,6 +4,20 @@
 
 ## 更新日志
 
+### v3.15.0(系统级链路验证 + 自定义封面移除入口)
+- **系统级链路首次实测**:单实例锁(第二实例拿锁失败即退、第一实例存活)✓;配置损坏自愈(损坏 config.json → 默认值启动 + `.corrupt-<ts>` 留档,用户配置完整恢复)✓;ffmpeg/WE 检测 ✓
+- **补上真实 UX 缺口:自定义封面只能设置、无法移除** — 右键菜单新增「移除自定义封面」(专辑存在自定义封面时出现);主进程移除后重新解析该专辑全部曲目恢复内嵌封面,并广播 library:changed 全端同步;设置成功后镜像 `state.config.customCovers`(移除入口立即出现)
+- **IPC 通道面审计**(87 通道逐一核对渲染层调用):移除三个死通道(media:url — api.js 本地构造已取代 / lib:isScanning — 事件驱动已取代 / mini:close — restore 流程已取代);新增 library.reindexTrack 导出
+- 亲读补完:shortcuts.js(幂等注册 + will-quit 注销)、we-bridge.js 全文(MiniEngine 同构精简版)——无新问题
+- 回归:q1/q2 全过(10MB);封面设置/移除/菜单流 E2E 全绿
+
+### v3.14.0(未实测链路补验 — 翻译管线 / 壁纸实机 / 性能量化)
+- **歌词翻译管线端到端验证**(本地 mock OpenAI 兼容端点):配置/连接测试/批量翻译/LRU 缓存命中(cachedOnly)/密钥不出明文(getConfig 无 apiKey 字段)/歌词视图内译文行插入(.lv-tran ×4 实测),全链路健康
+- **动态壁纸实机验证**:挂载(WorkerW FFI)→ 壁纸窗创建(3850×2093 全屏)→ 星云着色器全屏渲染(截图)→ 频谱推送门控激活 → 卸载恢复桌面 → 窗口清理,全链路正常
+- **性能量化**(1263 首曲库):视图渲染 1-17ms(曲库 17ms/专辑 6ms/首页 3ms);增量追加一批 ~11ms(JIT 热后,单次批量插入优化:120 次逐行 append 合并为一次 DocumentFragment 插入);100 次视图导航 + 8 次歌词开合浸泡:内存 7→9MB 平稳收敛、监听器恒定,无泄漏
+- 加固:**preload 失效可见诊断** — `window.mpro` 缺失时不再整模块图静默失败白屏,渲染明确错误提示后中止
+- 回归:q1/q2 全过(浸泡后内存 8MB)
+
 ### v3.13.0(收尾两项遗留 + 修复 WebGL 可视化失控画布)
 - **修复:歌词视图 WebGL 可视化失控画布(自 v2.4 起实际不可见)** — `.lv-visual` 仅有 `inset:0` 无显式宽高,canvas 作为替换元素不被拉伸;引擎每帧按 `clientWidth×dpr` 回写画布尺寸 → 属性变大反撑布局,每帧 ×1.5 失控,实测画布被撑到 32805×18450(应约 1920×1035),16 个着色器模式渲染在巨画布左上角、视觉上近乎全黑。补显式 `width/height:100%` + 引擎侧 8192 硬上限;修复后 tilt 透视网格/频谱墙/地平线辉光完整呈现(截图证据 audit/tilt-*.png)
 - **folia-host.css 死规则清理:80 → 21 行** — 逐条核实 index.html 与 JS 动态创建路径均不存在后删除 60 行(desktop-window-shell / desktop-titlebar / folia-titlebar-controls / folia-floating-* / fullscreen-diy-zone / top-right / update-modal 等);主 UI 隐藏实际由 app.css 的 `body.folia-interface-active #playerbar/#body/#toast-wrap` 承担;Folia 激活态截图 + RPC 20 项断言全绿佐证零回归
