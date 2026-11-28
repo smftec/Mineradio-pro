@@ -38,18 +38,25 @@ export function startServer(publicRoot) {
 
       // 封面端点:/api/cover?path=<封面绝对路径>(限封面缓存目录)
       if (pathname === '/api/cover') {
-        const p = u.searchParams.get('path') || '';
+        // normalize 消除 .. 段后再做前缀校验(与 mpro:// 同一策略)
+        let p = u.searchParams.get('path') || '';
+        try { p = normalize(p); } catch { res.writeHead(403); res.end('forbidden'); return; }
         const coverDir = (getCoverDir() || '').toLowerCase();
         // 前缀必须带分隔符,避免 covers-evil 同级目录绕过
-        if (!p || !coverDir || !p.toLowerCase().startsWith(coverDir + '\\')) {
+        if (!p || !coverDir || p.includes('\u0000') || !p.toLowerCase().startsWith(coverDir + '\\')) {
           res.writeHead(403); res.end('forbidden'); return;
         }
-        if (!existsSync(p)) { res.writeHead(404); res.end('not found'); return; }
+        let st = null;
+        try { st = statSync(p); } catch { /* not found below */ }
+        if (!st || !st.isFile()) { res.writeHead(404); res.end('not found'); return; }
         res.writeHead(200, {
           'Content-Type': p.endsWith('.png') ? 'image/png' : 'image/jpeg',
           'Cache-Control': 'max-age=86400',
         });
-        createReadStream(p).pipe(res);
+        const stream = createReadStream(p);
+        stream.on('error', () => { try { res.destroy(); } catch { /* ignore */ } });
+        res.on('close', () => stream.destroy());
+        stream.pipe(res);
         return;
       }
 
@@ -58,15 +65,22 @@ export function startServer(publicRoot) {
       const file = safeJoin(publicRoot, pathname);
       // 前缀必须带分隔符 + 拒绝 null 字节
       if (!file.toLowerCase().startsWith(publicRoot.toLowerCase() + '\\')
-        || file.includes('\u0000')
-        || !existsSync(file) || !statSync(file).isFile()) {
+        || file.includes('\u0000')) {
+        res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('not found'); return;
+      }
+      let st2 = null;
+      try { st2 = statSync(file); } catch { /* not found below */ }
+      if (!st2 || !st2.isFile()) {
         res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('not found'); return;
       }
       res.writeHead(200, {
         'Content-Type': MIME[extname(file).toLowerCase()] || 'application/octet-stream',
         'Cache-Control': 'no-cache',
       });
-      createReadStream(file).pipe(res);
+      const stream2 = createReadStream(file);
+      stream2.on('error', () => { try { res.destroy(); } catch { /* ignore */ } });
+      res.on('close', () => stream2.destroy());
+      stream2.pipe(res);
     } catch (e) {
       try { res.writeHead(500); res.end('error'); } catch { /* ignore */ }
     }

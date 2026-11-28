@@ -67,10 +67,13 @@ export function exportToWallpaperEngine(mode = 'nebula', params = {}) {
     shadersSrc = readFileSync(join(app.getAppPath(), 'public', 'js', 'shaders.js'), 'utf-8');
   } catch { /* fallback 内嵌占位 */ }
 
-  const intensity = params.intensity || 1;
-  const speed = params.speed || 1;
-  const c1 = params.c1 ? JSON.stringify(params.c1) : 'null';
-  const c2 = params.c2 ? JSON.stringify(params.c2) : 'null';
+  // 参数内插进生成的 HTML/JS:强制数字化 + 白名单结构,外部 JSON(预设导入)不得注入代码
+  const intensity = Math.max(0.2, Math.min(2.5, Number(params.intensity) || 1));
+  const speed = Math.max(0.1, Math.min(4, Number(params.speed) || 1));
+  const colorLit = (c) => (Array.isArray(c) && c.length === 3 && c.every((x) => typeof x === 'number' && Number.isFinite(x)))
+    ? JSON.stringify(c) : 'null';
+  const c1 = colorLit(params.c1);
+  const c2 = colorLit(params.c2);
 
   const html = `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><style>

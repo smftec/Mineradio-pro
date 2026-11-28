@@ -23,8 +23,13 @@ resize();
 for (const id of ['nebula', 'cadenza', 'hanabi', 'machi', 'nebbia', 'fume']) engine.register(id);
 engine.use(mode);
 
-// 频谱数据
+// 频谱数据:主窗 30fps 推送,复用缓冲避免每条消息分配新数组
+let specBuf = new Uint8Array(32);
 window.mpro?.on('player:spec', (bins) => {
-  if (bins && bins.length) engine.specOverride = Uint8Array.from(bins);
+  if (bins && bins.length) {
+    if (specBuf.length !== bins.length) specBuf = new Uint8Array(bins.length);
+    specBuf.set(bins);
+    engine.specOverride = specBuf;
+  }
 });
 console.log('[wallpaper] ready, engine ok:', engine.ok, 'mode:', mode);

@@ -7,6 +7,11 @@
   var bridge = null; // 由 app.js 设置:{ player, state, st() 等 }
   window.__setFoliaBridge = function (b) { bridge = b; refreshLibrary(); pushLyrics(); };
 
+  // 曲库变更(导入/删除/重扫/缩略补齐)→ 重建宿主全局并 bump libraryRevision,
+  // 否则 Folia 曲库页永远看不到新导入的歌曲
+  window.mpro.on('library:changed', function () { refreshLibrary(); });
+  window.mpro.on('library:removed', function () { refreshLibrary(); });
+
   var songWrappers = new Map();   // trackId → 稳定的 song 包装对象
   var favorites = [];             // trackId 列表(缓存)
   var libraryRevision = 0;
@@ -130,38 +135,56 @@
   window.customCoverMap = {};
 
   // ---------- 喜欢 ----------
+  // 收藏以 state.config.favorites 为唯一真源(主窗 pb-fav 与 Folia 两侧共用),本地 favorites 仅作兜底缓存
+  function favList() {
+    var s = S();
+    if (s && s.config && Array.isArray(s.config.favorites)) return s.config.favorites;
+    return favorites;
+  }
   window.specialLikedSongKey = function (song) { return songId(song); };
   window.isSpecialLikedSong = function (song) {
-    var id = songId(song); return !!id && favorites.indexOf(id) >= 0;
+    var id = songId(song); return !!id && favList().indexOf(id) >= 0;
   };
   window.specialLikedSongRef = function (song) { return songId(song); };
   window.getSpecialLikedSongs = function () {
-    return favorites.map(function (id) { return songWrappers.get(id); }).filter(Boolean);
+    return favList().map(function (id) { return songWrappers.get(id); }).filter(Boolean);
   };
-  window.readSpecialLikedSongRefs = function () { return favorites.slice(); };
+  window.readSpecialLikedSongRefs = function () { return favList().slice(); };
   window.writeSpecialLikedSongRefs = function (refs) {
     favorites = (refs || []).slice();
-    if (bridge) window.mpro.invoke('config:set', { favorites: favorites });
+    if (S() && S().config) S().config.favorites = favorites.slice();
+    if (bridge) window.mpro.invoke('config:set', { favorites: favorites.slice() });
   };
   window.toggleLikeSong = function (song) {
     var id = songId(song); if (!id) return false;
-    var i = favorites.indexOf(id);
-    if (i >= 0) favorites.splice(i, 1); else favorites.push(id);
-    if (bridge) window.mpro.invoke('fav:toggle', id);
+    var list = favList();
+    var i = list.indexOf(id);
+    if (i >= 0) list.splice(i, 1); else list.push(id);
+    if (S() && S().config) S().config.favorites = list.slice();
+    if (bridge) {
+      window.mpro.invoke('fav:toggle', id);
+      // 必须走 writeSpecialLikedSongRefs(被宿主 observeMutation 包装):
+      // 只有它会递增 favoritesRevision,否则宿主的 state 缓存永不失效,Folia 红心会回弹
+      if (typeof window.writeSpecialLikedSongRefs === 'function') window.writeSpecialLikedSongRefs(list.slice());
+    }
     return i < 0;
   };
   window.updateLikeButtons = function () { /* 主窗按钮由 player track 事件同步 */ };
   window.syncLocalLibraryDbFavorite = function () { /* 收藏已即时持久化 */ };
 
   // ---------- 歌单 ----------
+  // 宿主侧歌单 id 约定:'local-playlist:' + 本体 id(switchPlaylist/editablePlaylist 校验此前缀)。
+  // 对外一律带前缀输出,对内查找一律剥离前缀,两侧约定才不会错位。
+  function rawPlaylistId(id) { return String(id || '').replace(/^local-playlist:/, ''); }
   function findPlaylist(id) {
     var s = S(); if (!s) return null;
-    return (s.playlists || []).find(function (p) { return p.id === id; }) || null;
+    var rid = rawPlaylistId(id);
+    return (s.playlists || []).find(function (p) { return p.id === rid; }) || null;
   }
   window.readLocalPlaylists = function () {
     var s = S(); if (!s) return [];
     return (s.playlists || []).map(function (pl) {
-      return { id: pl.id, name: pl.name, songRefs: pl.trackIds.map(function (id) { return songWrappers.get(id); }).filter(Boolean) };
+      return { id: 'local-playlist:' + pl.id, name: pl.name, songRefs: pl.trackIds.map(function (id) { return songWrappers.get(id); }).filter(Boolean) };
     });
   };
   window.writeLocalPlaylists = function () { /* 各操作已即时持久化 */ };
@@ -172,22 +195,49 @@
     window.mpro.invoke('pl:create', name, ids).then(function (created) { pl = created; });
     return { id: null, name: name, songRefs: songs || [] }; // 同步返回占位;Folia 会重新拉取列表
   };
-  window.renameLocalPlaylist = function (id, name) { if (bridge) window.mpro.invoke('pl:rename', id, name); };
-  window.deleteLocalPlaylist = function (id) { if (bridge) window.mpro.invoke('pl:remove', id); };
+  window.renameLocalPlaylist = function (id, name) { if (bridge) window.mpro.invoke('pl:rename', rawPlaylistId(id), name); };
+  window.deleteLocalPlaylist = function (id) { if (bridge) window.mpro.invoke('pl:remove', rawPlaylistId(id)); };
   window.localPlaylistById = function (id) {
     var pl = findPlaylist(id);
     if (!pl) return null;
-    return { id: pl.id, name: pl.name, songRefs: pl.trackIds.map(function (tid) { return songWrappers.get(tid); }).filter(Boolean) };
+    return { id: 'local-playlist:' + pl.id, name: pl.name, songRefs: pl.trackIds.map(function (tid) { return songWrappers.get(tid); }).filter(Boolean) };
   };
   window.localPlaylistSongs = function (id) {
     var pl = window.localPlaylistById(id);
     return pl ? pl.songRefs : [];
   };
+  // 宿主契约:返回 { byKey: {...} }(folia-host 以 lookup.byKey[id] 取曲;扁平 map 会让 findSong 全部降级)
   window.getLocalPlaylistSongLookup = function () {
+    var s = S();
     var lookup = {};
-    S().tracks.forEach(function (t) { lookup[t.id] = toSong(t); });
-    (S().playlists || []).forEach(function (pl) { lookup['local-playlist:' + pl.id] = pl; });
-    return lookup;
+    if (s && s.tracks) {
+      s.tracks.forEach(function (t) { lookup[t.id] = toSong(t); });
+    }
+    if (s && s.playlists) {
+      s.playlists.forEach(function (pl) { lookup['local-playlist:' + pl.id] = pl; });
+    }
+    return { byKey: lookup };
+  };
+  // ---------- 宿主队列/歌单 RPC 的表面函数(folia-host 直接 call,缺失即 HOST_NOT_READY) ----------
+  window.cloneSong = function (song) {
+    var t = S() && S().trackById ? S().trackById(songId(song)) : null;
+    var base = t ? toSong(t) : song;
+    return base ? Object.assign({}, base) : null; // 浅拷贝:宿主把返回值推进自己的 playQueue
+  };
+  window.cloneSongList = function (list) {
+    return (list || []).map(function (s2) { return window.cloneSong(s2); }).filter(Boolean);
+  };
+  window.addSongToLocalPlaylist = function (playlistId, song) {
+    var id = songId(song);
+    if (!id || !bridge) return false;
+    window.mpro.invoke('pl:addTracks', rawPlaylistId(playlistId), [id]).catch(function () {});
+    return true; // IPC 异步,宿主按乐观计数;变更经 pl:changed 广播同步两侧
+  };
+  window.removeSongFromLocalPlaylist = function (playlistId, song) {
+    var id = songId(song);
+    if (!id || !bridge) return false;
+    window.mpro.invoke('pl:removeTrack', rawPlaylistId(playlistId), id).catch(function () {});
+    return true;
   };
   window.refreshLocalPlaylistSurfaces = function () { /* Folia 自行拉取 */ };
   window.clearLocalLibraryPassiveQueue = function () { /* 无被动队列 */ };
@@ -202,7 +252,11 @@
   function pushLyrics() {
     var p = P(), s = S();
     if (!p || !s || !p.current) { window.lyricsLines = []; return; }
-    window.mpro.invoke('lyrics:get', p.current.id).then(function (res) {
+    var tid = p.current.id;
+    window.mpro.invoke('lyrics:get', tid).then(function (res) {
+      // 竞态守卫:响应返回时可能已切歌,旧歌词不得覆盖新曲目
+      var cur = P() && P().current;
+      if (!cur || cur.id !== tid) return;
       if (!res || !res.lines) return;
       var src = res.lines;
       var mapped = [];
@@ -221,7 +275,10 @@
       }
       window.lyricsLines = mapped;
       window.lyricRowTranslationRevision = (window.lyricRowTranslationRevision || 0) + 1;
-    }).catch(function () { window.lyricsLines = []; });
+    }).catch(function () {
+      var cur = P() && P().current;
+      if (cur && cur.id === tid) window.lyricsLines = []; // 只清自己发起的失败,不清已到的新歌词
+    });
   }
 
   // ---------- 功能性 stub(优雅降级,不影响核心) ----------

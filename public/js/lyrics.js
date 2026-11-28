@@ -8,6 +8,8 @@ function esc(str) {
 let lines = [];
 let isPlain = false;
 let trackId = null;
+let loadSeq = 0;      // 加载代次:过期响应丢弃,同时天然去重(重复加载不再叠加)
+let lastPos = null;   // 最近一次 tick 的进度(歌词加载完成后按它同步一次当前行)
 let cfg = { fontSize: 34, dualLine: true };
 
 const $ = (id) => document.getElementById(id);
@@ -23,14 +25,19 @@ function applyCfg() {
 }
 
 async function loadLyrics(tid) {
+  const seq = ++loadSeq;
   trackId = tid;
   lines = [];
   if (!tid) { setIdle(); return; }
-  const res = await api.invoke('lyrics:get', tid);
-  if (trackId !== tid) return;
+  const res = await api.invoke('lyrics:get', tid).catch(() => null);
+  if (seq !== loadSeq) return; // 期间又切歌:由最新一次加载负责
   lines = (res && res.lines) || [];
   isPlain = !!(res && res.plain);
+  // 换曲后序号必须复位,否则新曲首行恰好等于上一曲停留行时走"同行更新"分支不渲染
+  lastIdx = -2;
   setIdle();
+  // 暂停状态下打开歌词窗:没有 tick 到来,也要立刻显示当前行
+  if (lastPos != null) sync(lastPos);
 }
 
 function setIdle() {
@@ -83,17 +90,19 @@ function sync(pos) {
   renderLine(line2, cfg.dualLine ? lines[idx + 1] : null, pos, false);
 }
 
+// trackId 在 loadLyrics 入口同步更新:同一曲目的 play/pause state 事件不会重复发起加载
 api.on('player:state', (st) => {
-  if (st.trackId && st.trackId !== trackId) loadLyrics(st.trackId);
-  if (!st.trackId) { trackId = null; setIdle(); }
-  if (st.trackId && !lines.length) loadLyrics(st.trackId);
+  if (st.trackId !== trackId) loadLyrics(st.trackId || null);
 });
-api.on('player:tick', (t) => sync(t.position));
+api.on('player:tick', (t) => {
+  lastPos = t.position;
+  sync(t.position);
+});
 
 api.invoke('player:getState').then((st) => {
   if (st?.trackId) {
+    lastPos = st.position;
     loadLyrics(st.trackId);
-    sync(st.position);
   }
 });
 

@@ -36,10 +36,13 @@ export function detectFfmpeg() {
   return null;
 }
 
+let _cacheDir = null;
 function cacheDir() {
-  const dir = join(app.getPath('userData'), 'transcode-cache');
-  mkdirSync(dir, { recursive: true });
-  return dir;
+  if (!_cacheDir) {
+    _cacheDir = join(app.getPath('userData'), 'transcode-cache');
+    mkdirSync(_cacheDir, { recursive: true });
+  }
+  return _cacheDir;
 }
 
 // 供协议白名单放行转码缓存 WAV
@@ -50,8 +53,12 @@ function cachePath(filePath) {
   return join(cacheDir(), hash + '.wav');
 }
 
-// 缓存上限(600MB),超出清最旧
+// 缓存上限(600MB),超出清最旧;节流:seek 高频触发时不必每次全目录扫描
+let lastPrune = 0;
 function pruneCache() {
+  const now = Date.now();
+  if (now - lastPrune < 30_000) return;
+  lastPrune = now;
   try {
     const dir = cacheDir();
     // 先清理崩溃残留的 .tmp(转码中断孤儿文件)
@@ -63,8 +70,10 @@ function pruneCache() {
     const files = readdirSync(dir).filter((f) => f.endsWith('.wav'))
       .map((f) => {
         const fp = join(dir, f);
-        return { fp, mtime: statSync(fp).mtimeMs, size: statSync(fp).size };
-      });
+        let st = null;
+        try { st = statSync(fp); } catch { return null; }
+        return { fp, mtime: st.mtimeMs, size: st.size };
+      }).filter(Boolean);
     let total = files.reduce((a, f) => a + f.size, 0);
     const LIMIT = 600 * 1024 * 1024;
     if (total <= LIMIT) return;
@@ -82,15 +91,21 @@ export async function transcodeToWav(filePath, ext) {
   const ext2 = ext.toLowerCase();
   if (!SUPPORTED_TRANSCODE.has(ext2)) return null;
   const out = cachePath(filePath);
-  if (existsSync(out) && statSync(out).size > 44) {
-    pruneCache();
-    return { wavPath: out, size: statSync(out).size };
-  }
+  try {
+    const st = existsSync(out) ? statSync(out) : null;
+    if (st && st.size > 44) {
+      pruneCache();
+      return { wavPath: out, size: st.size };
+    }
+  } catch { /* 缓存文件被并发清理:走转码 */ }
   const tmp = out + '.tmp';
   try {
     if (ext2 === '.dsf') {
-      // 自研 DSF 解码(DSD → PCM WAV)
-      const { readFileSync, writeFileSync } = await import('node:fs');
+      // 自研 DSF 解码(DSD → PCM WAV);上限保护:DSD 全量解码在主进程同步执行,防 OOM
+      const { readFileSync, writeFileSync, statSync: stSync } = await import('node:fs');
+      if (stSync(filePath).size > 512 * 1024 * 1024) {
+        throw new Error('DSD 文件过大(超过 512MB),暂不支持转码播放');
+      }
       const wav = dsfToWav(readFileSync(filePath));
       writeFileSync(tmp, wav);
     } else if (ext2 === '.ape') {

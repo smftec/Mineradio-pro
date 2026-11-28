@@ -1,7 +1,6 @@
 // 视频导出:可视化 + 当前歌词行 + 音频 → WebM(MediaRecorder)
 // 绑定 window.__exportVideo(lyricsViewInstance) 由歌词视图调用
 import { player } from './player.js';
-import { VISUAL_MODES, registerVisualizer } from './visual-modes.js';
 import { toast, api } from './api.js';
 
 let exporting = false;
@@ -26,13 +25,6 @@ export function startExport(lv) {
   canvas.width = W; canvas.height = H;
   const c2d = canvas.getContext('2d');
 
-  // 可视化引擎(独立实例)
-  const mode = window.__state.config.visualMode || 'particles';
-  const engine = (VISUAL_MODES.find(m => m.id === mode) || VISUAL_MODES[0]).id;
-  let drawFn = null;
-  // 直接复用 registerVisualizer 不适合离屏 — 手动驱动:构造 engine
-  // (visual-modes 导出工厂不可直接取;这里用简化绘制器:频谱柱 + 波形带,与主窗模式呼应)
-
   const videoStream = canvas.captureStream(30);
   const audioStream = player.getAudioStream();
   const stream = new MediaStream([...videoStream.getVideoTracks(), ...audioStream.getAudioTracks()]);
@@ -42,7 +34,7 @@ export function startExport(lv) {
   rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
 
   let raf = 0;
-  let startedAt = performance.now();
+  const startedAt = performance.now();
   const track = player.current;
 
   const drawFrame = () => {
@@ -96,7 +88,6 @@ export function startExport(lv) {
       const cy = H * 0.42;
       if (ls.words && ls.words.length) {
         // 逐字渐变
-        const total = ls.words.length;
         let cx = W / 2 - (c2d.measureText(ls.words.map(w => w.text).join('')).width / 2);
         c2d.textAlign = 'left';
         for (const w of ls.words) {
@@ -133,25 +124,72 @@ export function startExport(lv) {
     c2d.fillText(`REC ${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`, W - 26, 39);
     raf = requestAnimationFrame(drawFrame);
   };
-  drawFrame();
 
-  exporting = true;
-  rec.start(1000);
-  toast(`开始导出视频(录制中,曲目结束自动保存)…`, 4500);
+  // 导出按钮(歌词视图工具栏)复位:rec.onstop/onerror 直接执行,不再依赖 60s 定时
+  const restoreBtn = () => {
+    const btn = document.getElementById('lv-export');
+    if (btn && btn.isConnected) {
+      btn.textContent = '▣ 导出视频';
+      btn.onclick = () => window.__exportVideo?.(lv);
+    }
+  };
 
   const stop = (auto) => {
     cancelAnimationFrame(raf);
-    unregTrack?.();
+    clearInterval(checkEnd);
+    unregTrack?.(); unregQueueEnd?.();
     try { if (rec.state !== 'inactive') rec.stop(); } catch {}
   };
-  // 曲目结束/切歌自动停止
+
+  exporting = true;
+  window.__exportActive = true; // 歌词视图关闭时据此先停止导出,避免停止按钮随视图销毁
+
+  // 曲目结束/切歌/队列自然结束自动停止
   let unregTrack = null;
-  const onTrackEnd = () => setTimeout(() => stop(true), 300);
-  unregTrack = player.on('track', onTrackEnd);
-  rec.onstop = async () => {
+  let unregQueueEnd = null;
+  const onTrackChange = () => setTimeout(() => stop(true), 300);
+  unregTrack = player.on('track', onTrackChange);
+  unregQueueEnd = player.on('queueend', onTrackChange);
+
+  // 兜底巡检:暂停在曲尾、repeat one 循环回绕等没有专一事件的结束形态
+  let lastPos = 0;
+  const checkEnd = setInterval(() => {
+    if (!exporting) { clearInterval(checkEnd); return; }
+    if (!player.playing && player.position >= (player.duration || 0) - 0.2 && player.duration > 0) {
+      clearInterval(checkEnd);
+      stop(true);
+      return;
+    }
+    // repeat one:曲目回绕(位置突然倒退且上一位置已过半)视为一轮结束
+    if (player.repeat === 'one' && lastPos > (player.duration || 0) * 0.5 && player.position + 1.5 < lastPos) {
+      clearInterval(checkEnd);
+      stop(true);
+      return;
+    }
+    lastPos = player.position;
+  }, 500);
+
+  const finish = () => {
     exporting = false;
+    window.__exportActive = false;
+    restoreBtn();
+  };
+
+  rec.onerror = (e) => {
+    console.error('[export] recorder error:', e.error?.message || e.error);
+    cancelAnimationFrame(raf);
+    clearInterval(checkEnd);
+    unregTrack?.(); unregQueueEnd?.();
+    finish();
+    try { stream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
+    toast('录制出错,导出中止', 4000);
+  };
+
+  rec.onstop = async () => {
+    finish();
+    unregTrack?.(); unregQueueEnd?.();
+    try { stream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
     const blob = new Blob(chunks, { type: mime || 'video/webm' });
-    console.log('[export] stopped. chunks:', chunks.length, 'blob size:', blob.size, 'mime:', mime || 'default');
     if (!blob.size) { toast('录制内容为空,导出失败', 4000); return; }
     // blob → dataURL → 主进程直接写入下载目录(绕过 <a download> 的不确定性)
     const dataUrl = await new Promise((res) => {
@@ -161,29 +199,19 @@ export function startExport(lv) {
     });
     const b64 = dataUrl.split(',')[1] || '';
     const filename = `Mineradio-${track.title || 'video'}-${new Date().toISOString().slice(0, 10)}.webm`;
-    const r = await api.invoke('export:saveVideo', b64, filename);
-    toast(r.ok ? `视频已保存:${r.path}` : `导出失败:${r.reason}`, 6000, r.ok ? 'success' : null);
-  };
-  // 自然结束:监听当前曲目 ended → 通过 track 切换触发 onTrackEnd;队列末尾结束需要显式 state
-  const checkEnd = setInterval(() => {
-    if (!exporting) { clearInterval(checkEnd); return; }
-    if (!player.playing && player.position >= (player.duration || 0) - 0.2 && player.duration > 0) {
-      clearInterval(checkEnd);
-      stop(true);
+    try {
+      const r = await api.invoke('export:saveVideo', b64, filename);
+      toast(r.ok ? `视频已保存:${r.path}` : `导出失败:${r.reason}`, 6000, r.ok ? 'success' : null);
+    } catch (err) {
+      toast('导出失败:' + (err?.message || err), 6000);
     }
-  }, 500);
+  };
 
-  // 返回停止句柄(手动停止入口)
+  rec.start(1000);
+  drawFrame();
+  toast(`开始导出视频(录制中,曲目结束自动保存)…`, 4500);
+
+  // 手动停止入口(歌词视图「■ 停止导出」/ 视图关闭时调用)
   window.__stopExport = () => stop(false);
-  // 导出期间把歌词视图导出按钮变为停止
-  const btn = document.getElementById('lv-export');
-  if (btn) {
-    btn.textContent = '■ 停止导出';
-    btn.onclick = () => { window.__stopExport?.(); };
-    const restore = new MutationObserver(() => {});
-    setTimeout(() => {
-      if (btn.isConnected && !exporting) { btn.textContent = '▣ 导出视频'; btn.onclick = () => window.__exportVideo?.(lv); }
-    }, 60000);
-  }
 }
 window.__exportVideo = startExport;

@@ -26,7 +26,16 @@ export function registerVisual(canvas, { mode = 'particles', params = null } = {
   if (params) setVisualParams(params);
   if (SHADER_IDS.includes(mode) && probeGL() === 'yes') {
     const engine = new ShaderEngine(canvas);
-    if (engine.ok && engine.use(mode)) { engine.active = true; return attachEngine(engine); }
+    if (engine.ok) {
+      if (!engine.use(mode)) {
+        // 目标效果编译失败:换任一已编译成功的效果。
+        // canvas 的 context 已被 WebGL 占用,不能再交给 Canvas2D(getContext('2d') 返回 null → 渲染循环每帧 TypeError)
+        const alt = engine.listOk()[0];
+        if (!alt || !engine.use(alt)) return () => {};
+      }
+      engine.active = true;
+      return attachEngine(engine);
+    }
   }
   return registerVisualizer(canvas, { mode });
 }
@@ -40,11 +49,16 @@ export const VISUAL_MODES = [
 const runners = new Set();
 let raf = 0;
 
+// 主题色读取节流缓存(60fps 每帧 getComputedStyle 是强制样式解析,250ms 刷新足够)
+let _accentCache = { at: 0, val: null };
 function accentColors() {
+  const now = performance.now();
+  if (now - _accentCache.at < 250 && _accentCache.val) return _accentCache.val;
   const cs = getComputedStyle(document.documentElement);
   const a = (cs.getPropertyValue('--accent-rgb') || '124,92,255').trim();
   const b = (cs.getPropertyValue('--accent2-rgb') || '53,224,255').trim();
-  return { a, b, accent: `rgb(${a})`, accent2: `rgb(${b})` };
+  _accentCache = { at: now, val: { a, b, accent: `rgb(${a})`, accent2: `rgb(${b})` } };
+  return _accentCache.val;
 }
 
 // 频谱能量摘要(低/中/高频均值 0~1;视觉强度调制)
@@ -188,14 +202,15 @@ function makeWave() {
       hist.push({ low, mid, all, t: (hist[hist.length - 1]?.t || 0) + dt });
       if (hist.length > 240) hist.shift();
       c2d.clearRect(0, 0, w, h);
+      const nowMs = performance.now(); // 相位计算只读一次时钟:逐点调用每帧高达数百次
       layers.forEach((L, li) => {
         c2d.beginPath();
         c2d.moveTo(0, h);
         for (let x = 0; x <= w; x += 6) {
           const ph = x / w;
-          const s = Math.sin(ph * 9 + L.speed * performance.now() / 1000) * 0.5
-            + Math.sin(ph * 21 - L.speed * performance.now() / 700) * 0.3
-            + Math.sin(ph * 4 + L.speed * performance.now() / 1600) * 0.4;
+          const s = Math.sin(ph * 9 + L.speed * nowMs / 1000) * 0.5
+            + Math.sin(ph * 21 - L.speed * nowMs / 700) * 0.3
+            + Math.sin(ph * 4 + L.speed * nowMs / 1600) * 0.4;
           const e = 0.35 + all * 1.3;
           const y = h * (0.62 - L.amp * 0.3) - s * h * 0.16 * L.amp * e - low * h * 0.12;
           c2d.lineTo(x, y);
@@ -241,25 +256,36 @@ function startLoop() {
   const loop = (now) => {
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
-    const spec = player.getSpectrum();
-    const playing = player.playing;
-    const colors = accentColors();
-    for (const r of runners) {
-      const w = r.canvas.width, h = r.canvas.height;
-      const active = playing && spec;
-      if (!active) {
-        // 空闲:轻呼吸渐隐
-        r.c2d.clearRect(0, 0, w, h);
-        if (r.idleDrift) {
-          const g = r.c2d.createLinearGradient(0, 0, w, h);
-          g.addColorStop(0, `rgba(${colors.a}, .05)`);
-          g.addColorStop(1, `rgba(${colors.b}, .05)`);
-          r.c2d.fillStyle = g;
-          r.c2d.fillRect(0, 0, w, h);
+    // try/finally 包裹调度:任一 entry 抛异常只摘除该 entry,渲染循环不得死亡
+    // (否则 raf 停留在旧句柄,所有 register 的守卫 `if (raf) return` 会拒绝重启,视觉永久冻结)
+    try {
+      if (!window.__suspendHomeVisual) { // Folia 界面激活:主窗被 iframe 全屏覆盖,全部视觉循环暂停
+        const spec = player.getSpectrum();
+        const playing = player.playing;
+        const colors = accentColors();
+        for (const r of runners) {
+          if (!r.c2d || !r.canvas.isConnected) continue;
+          const w = r.canvas.width, h = r.canvas.height;
+          const active = playing && spec;
+          if (!active) {
+            // 空闲:轻呼吸渐隐(10fps 足够,不必 60fps 建 gradient)
+            if (now - (r._lastIdle || 0) < 100) continue;
+            r._lastIdle = now;
+            r.c2d.clearRect(0, 0, w, h);
+            if (r.idleDrift) {
+              const g = r.c2d.createLinearGradient(0, 0, w, h);
+              g.addColorStop(0, `rgba(${colors.a}, .05)`);
+              g.addColorStop(1, `rgba(${colors.b}, .05)`);
+              r.c2d.fillStyle = g;
+              r.c2d.fillRect(0, 0, w, h);
+            }
+            continue;
+          }
+          r.engine.draw(r.c2d, w, h, spec, dt, colors);
         }
-        continue;
       }
-      r.engine.draw(r.c2d, w, h, spec, dt, colors);
+    } catch (err) {
+      console.error('[visual loop]', err);
     }
     raf = runners.size ? requestAnimationFrame(loop) : 0;
   };

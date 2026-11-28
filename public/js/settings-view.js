@@ -256,7 +256,11 @@ export function renderSettings(root, state) {
 }
 
 // ---------- 绑定 ----------
+// 渲染代次:bindSettings 含 await,重渲染落在 await 窗口内时旧 continuation 会把监听挂到新 DOM 上造成重复绑定
+let settingsBindGen = 0;
+
 async function bindSettings(root, state) {
+  const gen = ++settingsBindGen;
   const cfg = state.config;
 
   root.querySelector('#set-theme').addEventListener('change', (e) => {
@@ -326,7 +330,11 @@ async function bindSettings(root, state) {
   root.querySelector('#set-rescan').addEventListener('click', async () => {
     toast('开始重新扫描…');
     const r = await api.invoke('lib:rescan');
-    toast(`扫描完成,共 ${r.added} 首新曲目`);
+    if (r && r.ok === false) {
+      toast(r.reason === 'busy' ? '正在扫描中,请稍后再试' : `扫描失败:${r.reason || '未知原因'}`, 4000);
+      return;
+    }
+    toast(`扫描完成,新增 ${r?.added ?? 0} 首${r?.unsupported ? `,${r.unsupported} 个暂不支持的文件` : ''}`);
   });
   root.querySelectorAll('[data-rm]').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -527,6 +535,7 @@ async function bindSettings(root, state) {
 
   // 歌词翻译
   const tranCfg = await api.invoke('translation:getConfig');
+  if (gen !== settingsBindGen) return; // await 期间设置页已重渲染:本次绑定作废,不得叠加到新 DOM
   const tranOn = root.querySelector('#set-tran-on');
   tranOn.checked = !!tranCfg.enabled;
   root.querySelector('#set-tran-endpoint').value = tranCfg.endpoint || '';
@@ -654,6 +663,15 @@ function fmtSpeed(b) { return b ? (b / 1024 / 1024).toFixed(1) + ' MB/s' : ''; }
 
 // ---------- 设置页分组导航(sticky 锚点 + scroll-spy) ----------
 let settingsNavSpy = null;
+
+// 离开设置页时调用:摘除挂在持久 #content 上的 spy
+// 否则闭包持有整棵分离 DOM,且在其他视图滚动时持续对分离节点空转(getBoundingClientRect × N)
+export function teardownSettingsNav() {
+  if (settingsNavSpy) {
+    document.getElementById('content')?.removeEventListener('scroll', settingsNavSpy);
+    settingsNavSpy = null;
+  }
+}
 
 function buildSettingsNav(root) {
   const groups = [...root.querySelectorAll('.set-group')];

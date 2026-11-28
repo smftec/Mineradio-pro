@@ -52,10 +52,28 @@ export async function importBackup(parentWin) {
   }
 
   // 以当前版本的 defaults 打底,再覆盖备份值:旧版本备份缺新键时保证结构完整
-  if (payload.library && payload.library.tracks) stores.library.data = Object.assign(structuredClone(stores.library.defaults), payload.library);
-  if (payload.playlists && payload.playlists.lists) stores.playlists.data = Object.assign(structuredClone(stores.playlists.defaults), payload.playlists);
-  if (payload.stats && payload.stats.tracks) stores.stats.data = Object.assign(structuredClone(stores.stats.defaults), payload.stats);
-  if (payload.config) {
+  // 结构白名单校验:畸形/恶意备份不得把任意 JSON 塞进索引
+  const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  if (payload.library && isObj(payload.library.tracks)) {
+    const lib = Object.assign(structuredClone(stores.library.defaults), payload.library);
+    lib.tracks = Object.fromEntries(Object.entries(payload.library.tracks)
+      .filter(([, t]) => isObj(t) && typeof t.path === 'string'));
+    lib.folders = Array.isArray(payload.library.folders)
+      ? payload.library.folders.filter((f) => typeof f === 'string') : [];
+    stores.library.data = lib;
+  }
+  if (payload.playlists && Array.isArray(payload.playlists.lists)) {
+    const pls = Object.assign(structuredClone(stores.playlists.defaults), payload.playlists);
+    pls.lists = pls.lists.filter((l) => isObj(l) && Array.isArray(l.trackIds));
+    stores.playlists.data = pls;
+  }
+  if (payload.stats && isObj(payload.stats.tracks)) {
+    const st = Object.assign(structuredClone(stores.stats.defaults), payload.stats);
+    st.tracks = Object.fromEntries(Object.entries(payload.stats.tracks).filter(([, v]) => isObj(v)));
+    st.history = Array.isArray(payload.stats.history) ? payload.stats.history.filter((h) => isObj(h) && typeof h.id === 'string') : [];
+    stores.stats.data = st;
+  }
+  if (payload.config && isObj(payload.config)) {
     // 恢复设置但保留当前更新源配置(避免意外改掉发布仓库相关状态)
     const customUrl = getStore('config').data.update?.customUrl;
     const skipped = getStore('config').data.update?.skippedVersion;
@@ -64,7 +82,9 @@ export async function importBackup(parentWin) {
     if (customUrl) stores.config.data.update.customUrl = customUrl;
     if (skipped) stores.config.data.update.skippedVersion = skipped;
   }
-  for (const s of Object.values(stores)) s.flushAll();
+  // 整体替换了 .data 引用,_dirty 仍为 false,flushAll 不会写盘 → 必须显式落盘,
+  // 否则 1.5s 后的 relaunch 会带着旧 JSON 重启,恢复内容静默回滚
+  for (const s of Object.values(stores)) s.save();
 
   return { ok: true, restart: true };
 }

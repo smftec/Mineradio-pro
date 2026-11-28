@@ -1,5 +1,5 @@
 // preload:安全的 IPC 桥(CommonJS)
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const INVOKE_CHANNELS = new Set([
   'app:info',
@@ -18,7 +18,7 @@ const INVOKE_CHANNELS = new Set([
 
 const ON_CHANNELS = new Set([
   'library:scan-progress', 'library:changed', 'library:updated', 'library:removed',
-  'win:maximized',
+  'win:maximized', 'pl:changed',
   'update:event', 'dl:lockChanged', 'dl:configChanged',
   'player:state', 'player:tick', 'player:command', 'mini:collapsed', 'player:spec', 'wallpaper:config', 'wallpaper:state',
 ]);
@@ -29,7 +29,7 @@ contextBridge.exposeInMainWorld('mpro', {
     return ipcRenderer.invoke(channel, ...args);
   },
   send(channel, ...args) {
-    if (!['player:state', 'player:tick', 'player:spec', 'player:command', 'mini:collapsed', 'win:minimize', 'win:maximize', 'win:close',
+    if (!['player:state', 'player:tick', 'player:spec', 'player:command', 'win:minimize', 'win:maximize', 'win:close',
       'mini:open', 'mini:close', 'mini:setOnTop', 'mini:restore', 'mini:collapse', 'mini:expand',
       'dl:show', 'dl:hide', 'dl:lock', 'dl:config'].includes(channel)) {
       throw new Error('channel not allowed: ' + channel);
@@ -41,5 +41,9 @@ contextBridge.exposeInMainWorld('mpro', {
     const handler = (_e, data) => callback(data);
     ipcRenderer.on(channel, handler);
     return () => ipcRenderer.removeListener(channel, handler);
+  },
+  // File 对象 → 绝对路径(Folia 子界面的「导入音乐文件」走 <input type=file>)
+  getPathForFile(file) {
+    try { return webUtils.getPathForFile(file); } catch { return ''; }
   },
 });

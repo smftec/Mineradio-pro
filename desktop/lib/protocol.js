@@ -4,20 +4,26 @@ const { protocol } = electron;
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { Readable } from 'node:stream';
+import { normalize } from 'node:path';
 import { isAllowedMediaPath } from './library.js';
 import { getCoverDir } from './metadata.js';
 import { transcodeToWav, isTranscodable, getTranscodeCacheDir } from './audio/transcode.js';
 
 // 路径白名单:封面缓存目录 / 转码缓存目录 / 曲库文件夹 / 已索引文件,其余一律拒绝
+// 先 normalize 消除 .. / . 段,字面量 ".." 无法借前缀检查穿越
 function inAllowedScope(filePath) {
-  const norm = filePath.toLowerCase().replace(/[\\/]+$/, '');
+  if (typeof filePath !== 'string' || !filePath || filePath.includes('\u0000')) return false;
+  let clean;
+  try { clean = normalize(filePath); } catch { return false; }
+  if (clean.split(/[\\/]/).includes('..')) return false;
+  const norm = clean.toLowerCase().replace(/[\\/]+$/, '');
   const coverDir = (getCoverDir() || '').toLowerCase();
   if (coverDir && norm.startsWith(coverDir.toLowerCase() + '\\')) return true;
   try {
     const cacheDir = (getTranscodeCacheDir() || '').toLowerCase();
     if (cacheDir && norm.startsWith(cacheDir + '\\')) return true;
   } catch { /* app not ready */ }
-  return isAllowedMediaPath(filePath);
+  return isAllowedMediaPath(clean);
 }
 
 const AUDIO_MIME = {
@@ -34,10 +40,11 @@ export function registerProtocolHandler() {
     protocol.handle('mpro', async (request) => {
       let filePath = '';
       try {
-        console.log('[mpro] request:', request.url.slice(0, 60));
         const u = new URL(request.url);
-        const raw = u.searchParams.get('path') || decodeURIComponent(u.pathname.replace(/^\/+/, ''));
-        filePath = decodeURIComponent(raw).replace(/\//g, '\\');
+        // searchParams.get 已解码一次,不能再 decode(含 % 的路径会被二次解码或抛 URI malformed)
+        const qp = u.searchParams.get('path');
+        const raw = qp != null ? qp : decodeURIComponent(u.pathname.replace(/^\/+/, ''));
+        filePath = raw.replace(/\//g, '\\');
 
         let ext = filePath.slice(filePath.lastIndexOf('.')).toLowerCase();
         // APE/DSD:转码为缓存 WAV 后流式播放(失败给出可读错误,由渲染端 toast)
@@ -73,7 +80,13 @@ export function registerProtocolHandler() {
             return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${info.size}` } });
           }
           end = Math.min(end, info.size - 1);
+          // 畸形 Range(end < start):按规范返回 416,避免 Content-Length 为负
+          if (end < start) {
+            return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${info.size}` } });
+          }
           const stream = createReadStream(filePath, { start, end });
+          // 文件在 stat 与流打开之间被删/占用:吞掉 error 避免 uncaughtException,响应流随之中止
+          stream.on('error', () => {});
           return new Response(Readable.toWeb(stream), {
             status: 206,
             headers: {
@@ -86,6 +99,7 @@ export function registerProtocolHandler() {
           });
         }
         const stream = createReadStream(filePath);
+        stream.on('error', () => {});
         return new Response(Readable.toWeb(stream), {
           status: 200,
           headers: {

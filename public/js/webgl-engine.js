@@ -7,8 +7,35 @@ const SPEC_BINS = 32;
 export class ShaderEngine {
   constructor(canvas) {
     this.canvas = canvas;
-    this.gl = canvas.getContext('webgl', { antialias: false, alpha: false, powerPreference: 'high-performance' })
-      || canvas.getContext('experimental-webgl');
+    this.programs = {};
+    this.failed = [];
+    this.current = null;
+    // 视觉参数(Folia 预设系统):强度/速度/色彩覆盖
+    this.params = { intensity: 1, speed: 1, c1: null, c2: null };
+    this.scaledTime = 0;
+    this.beatAcc = 0;
+    this.beatCount = 0;
+    this.beatPulse = 0;
+    this.prevLow = 0;
+    this._bins = new Uint8Array(SPEC_BINS);
+    this._initGL();
+    // GPU 上下文丢失(GPU 崩溃/驱动重置/上下文数量回收):
+    // preventDefault 允许恢复;丢失期间 ok=false,render() 直接跳过,不再错误风暴
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      this.ok = false;
+    }, false);
+    canvas.addEventListener('webglcontextrestored', () => {
+      this.programs = {};
+      this.failed = [];
+      this._initGL();
+      if (this.ok && this.current) this.use(this.current); // 重编译当前效果
+    }, false);
+  }
+
+  _initGL() {
+    this.gl = this.canvas.getContext('webgl', { antialias: false, alpha: false, powerPreference: 'high-performance' })
+      || this.canvas.getContext('experimental-webgl');
     this.ok = !!this.gl;
     if (!this.ok) return;
     const gl = this.gl;
@@ -19,22 +46,12 @@ export class ShaderEngine {
     // 频谱纹理(32x1 LUMINANCE,LINEAR)
     this.specTex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.specTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, SPEC_BINS, 1, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, new Uint8Array(SPEC_BINS));
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, SPEC_BINS, 1, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, this._bins);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    this.programs = {};
-    this.current = null;
-    this.failed = [];
     this.start = performance.now();
-    // 视觉参数(Folia 预设系统):强度/速度/色彩覆盖
-    this.params = { intensity: 1, speed: 1, c1: null, c2: null };
-    this.scaledTime = 0;
-    this.beatAcc = 0;
-    this.beatCount = 0;
-    this.beatPulse = 0;
-    this.prevLow = 0;
   }
 
   register(id) {
@@ -108,9 +125,10 @@ export class ShaderEngine {
     const w = Math.floor(c.clientWidth * dpr), h = Math.floor(c.clientHeight * dpr);
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; gl.viewport(0, 0, w, h); }
 
-    // 频谱 → uniform 纹理(32 bins 对数分段)
+    // 频谱 → uniform 纹理(32 bins 对数分段;缓冲复用,每帧不再分配)
     const spec = this.specOverride || player.getSpectrum();
-    const bins = new Uint8Array(SPEC_BINS);
+    const bins = this._bins;
+    bins.fill(0);
     if (spec) {
       const usable = spec.length * 0.75;
       for (let i = 0; i < SPEC_BINS; i++) {
@@ -190,8 +208,15 @@ export function attachEngine(engine) {
     const loop = (now) => {
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
-      for (const e of engines) {
-        if (e.active && e.canvas.isConnected) e.render(dt, themeRGB());
+      // try 包裹调度:单个引擎异常不得杀死共享循环(raf 停在旧句柄 = 全部视觉永久冻结)
+      try {
+        if (!window.__suspendHomeVisual) { // Folia 界面激活:主窗 WebGL 引擎一并暂停
+          for (const e of engines) {
+            if (e.active && e.ok && e.canvas.isConnected) e.render(dt, themeRGB());
+          }
+        }
+      } catch (err) {
+        console.error('[webgl loop]', err);
       }
       raf = engines.size ? requestAnimationFrame(loop) : 0;
     };

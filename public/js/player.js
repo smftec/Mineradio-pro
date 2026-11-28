@@ -92,12 +92,14 @@ export const player = {
       });
       el.addEventListener('error', () => {
         if (this._active !== key || !this.current) return;
-        this._emit('error', { track: this.current });
+        const badTrack = this.current;
+        this._emit('error', { track: badTrack });
         // 自动跳过坏文件,连跳超过队列长度则停止,防死循环
         if (this._errorSkips < this.queue.length) {
           this._errorSkips++;
           this._settled = true;
-          setTimeout(() => { if (this.current && !this.playing) this.next(true); }, 1200);
+          // 校验曲目身份:1.2s 窗口内用户手动切歌时,不得误跳新曲目
+          setTimeout(() => { if (this.current === badTrack && !this.playing) this.next(true); }, 1200);
         }
       });
     }
@@ -162,14 +164,16 @@ export const player = {
         const el = this._els[this._active];
         if (el && !el.paused) {
           const steps = 20; let step = 0;
-          const fade = setInterval(() => {
+          this._sleepFade = setInterval(() => {
             step++;
             const t = 1 - step / steps;
             this._els.A.volume = this.volume * t;
             this._els.B.volume = this.volume * t;
             if (step >= steps) {
-              clearInterval(fade);
-              el.pause();
+              clearInterval(this._sleepFade);
+              this._sleepFade = null;
+              // 暂停"此刻"的活跃元素:淡出期间切歌时,旧元素早已被暂停,不能漏掉新曲目
+              this._els[this._active]?.pause();
               this._els.A.volume = this.volume;
               this._els.B.volume = this.volume;
               if (onEnd) onEnd();
@@ -179,7 +183,11 @@ export const player = {
       }
     }, 500);
   },
-  stopSleepTimer() { clearInterval(this._sleepTimer); this._sleepTimer = null; },
+  stopSleepTimer() {
+    clearInterval(this._sleepTimer); this._sleepTimer = null;
+    // 取消进行中的渐出:用户主动关闭定时器后音乐不应再被淡出暂停
+    if (this._sleepFade) { clearInterval(this._sleepFade); this._sleepFade = null; this._els.A.volume = this.volume; this._els.B.volume = this.volume; }
+  },
 
   // 音频流(视频导出录制用;tap 不影响扬声器输出)
   getAudioStream() {
@@ -239,8 +247,12 @@ export const player = {
   },
 
   async _load(track) {
+    // 重入保护:快速连续切歌时,旧协程在每个 await 之后发现 token 过期即退出,
+    // 不再污染 position/_playStartPos/_fadeTimer(否则统计错乱 + 孤儿淡出定时器)
+    const seq = (this._loadSeq = (this._loadSeq || 0) + 1);
     this._ensureCtx();
     if (this._ctx.state === 'suspended') await this._ctx.resume();
+    if (seq !== this._loadSeq) return;
 
     // 结算上一首的播放时长(ended 已结算过则跳过)
     if (this.current && !this._settled) this._recordPlay(false);
@@ -264,6 +276,7 @@ export const player = {
 
     // 断点续播:专用接口查该曲目的上次进度
     const st = await window.mpro.invoke('stats:position', track.id).catch(() => null);
+    if (seq !== this._loadSeq) return;
     const lastPos = st?.lastPosition || 0;
     let startPos = 0;
     if (lastPos > 5 && track.duration && lastPos < track.duration - 10) {
@@ -280,6 +293,7 @@ export const player = {
     try {
       await nextEl.play();
     } catch { /* 由 error 事件处理 */ }
+    if (seq !== this._loadSeq) return;
     this._playStartPos = startPos;
     this.position = startPos;
 
@@ -312,6 +326,11 @@ export const player = {
       return;
     }
     const el = this._els[this._active];
+    // 会话恢复的队列只设置了 current,未加载 src:按播放键应从当前曲目真正开始播放
+    if (!el.src) {
+      this.playTrackAt(Math.max(0, this.index));
+      return;
+    }
     if (el.paused) {
       this._ensureCtx();
       if (this._ctx.state === 'suspended') await this._ctx.resume();
@@ -323,6 +342,10 @@ export const player = {
 
   _nextIndex(auto = false) {
     if (!this.queue.length) return -1;
+    // 当前曲目已被移出队列(删除文件/队列移除):index 槽位即接替曲,自然播完从它继续(不得跳过)
+    if (this.index >= 0 && this.current && this.queue[this.index] !== this.current) {
+      return Math.min(this.index, this.queue.length - 1);
+    }
     if (this.shuffle) {
       if (this.queue.length === 1) return this.index;
       let i;
@@ -339,6 +362,7 @@ export const player = {
     if (i === -1) {
       this.playing = false;
       this.position = 0;
+      this._emit('queueend', {}); // 队列自然结束(视频导出等依赖此信号收尾)
       this._emit('state', {});
       return;
     }
@@ -358,6 +382,8 @@ export const player = {
     el.currentTime = Math.max(0, Math.min(t, el.duration || t));
     this.position = el.currentTime;
     this._emit('tick', { position: this.position, duration: this.duration });
+    // 广播给迷你播放器/桌面歌词窗口:对端进度条立即跟随,不等下一次 timeupdate
+    window.mpro.send('player:tick', { position: this.position, playing: this.playing, trackId: this.current?.id || null });
   },
 
   seekBy(delta) {

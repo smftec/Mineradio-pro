@@ -1,7 +1,7 @@
 // IPC 路由:所有 invoke/send 通道集中注册
 import electron from 'electron';
 const { ipcMain, dialog, app, shell, BrowserWindow } = electron;
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { getStore, stores } from './store.js';
@@ -96,14 +96,18 @@ export function registerIpc() {
     return r.canceled ? [] : r.filePaths;
   });
   ipcMain.handle('lib:addFolder', async (_e, folder) => {
-    if (!folder) return { ok: false };
+    if (typeof folder !== 'string' || !folder) return { ok: false };
     const r = await library.addFolder(folder);
     return { ok: true, ...r };
   });
-  ipcMain.handle('lib:addFiles', async (_e, paths) => library.addFiles(paths || []));
-  ipcMain.handle('lib:getAll', () => library.allTracks());
+  ipcMain.handle('lib:addFiles', async (_e, paths) =>
+    library.addFiles(Array.isArray(paths) ? paths.filter((p) => typeof p === 'string') : []));
+  ipcMain.handle('lib:getAll', () => library.tracksForUi());
   ipcMain.handle('lib:getFolders', () => getStore('library').data.folders || []);
-  ipcMain.handle('lib:removeFolder', (_e, folder) => library.removeFolder(folder));
+  ipcMain.handle('lib:removeFolder', (_e, folder) => {
+    if (typeof folder !== 'string' || !folder) return { ok: false };
+    return library.removeFolder(folder);
+  });
   ipcMain.handle('lib:rescan', async () => {
     const folders = getStore('library').data.folders || [];
     return library.scanFolders(folders);
@@ -149,13 +153,38 @@ export function registerIpc() {
   });
 
   // ---- 歌单 ----
+  // 变更后广播 pl:changed:主窗侧边栏与 Folia 适配层的歌单视图保持一致(Folia 增删歌单曲也回传主窗)
   ipcMain.handle('pl:list', () => playlists.listPlaylists());
-  ipcMain.handle('pl:create', (_e, name, trackIds) => playlists.createPlaylist(name, trackIds));
-  ipcMain.handle('pl:rename', (_e, id, name) => playlists.renamePlaylist(id, name));
-  ipcMain.handle('pl:remove', (_e, id) => playlists.removePlaylist(id));
-  ipcMain.handle('pl:addTracks', (_e, id, trackIds) => playlists.addToPlaylist(id, trackIds));
-  ipcMain.handle('pl:removeTrack', (_e, id, trackId) => playlists.removeFromPlaylist(id, trackId));
-  ipcMain.handle('pl:reorder', (_e, id, trackIds) => playlists.reorderPlaylist(id, trackIds));
+  ipcMain.handle('pl:create', (_e, name, trackIds) => {
+    const r = playlists.createPlaylist(name, trackIds);
+    broadcast('pl:changed', {});
+    return r;
+  });
+  ipcMain.handle('pl:rename', (_e, id, name) => {
+    const r = playlists.renamePlaylist(id, name);
+    broadcast('pl:changed', {});
+    return r;
+  });
+  ipcMain.handle('pl:remove', (_e, id) => {
+    const r = playlists.removePlaylist(id);
+    broadcast('pl:changed', {});
+    return r;
+  });
+  ipcMain.handle('pl:addTracks', (_e, id, trackIds) => {
+    const r = playlists.addToPlaylist(id, trackIds);
+    broadcast('pl:changed', {});
+    return r;
+  });
+  ipcMain.handle('pl:removeTrack', (_e, id, trackId) => {
+    const r = playlists.removeFromPlaylist(id, trackId);
+    broadcast('pl:changed', {});
+    return r;
+  });
+  ipcMain.handle('pl:reorder', (_e, id, trackIds) => {
+    const r = playlists.reorderPlaylist(id, trackIds);
+    broadcast('pl:changed', {});
+    return r;
+  });
 
   // ---- 统计 / 续播 ----
   ipcMain.handle('stats:record', (_e, trackId, info) => stats.recordPlay(trackId, info || {}));
@@ -210,6 +239,7 @@ export function registerIpc() {
 
   // ---- 备份 / 恢复 ----
   ipcMain.handle('preset:save', async (_e, payload, defaultName) => {
+    if (typeof payload !== 'string' || !payload) return { ok: false, reason: '无效的预设数据' };
     const r = await dialog.showSaveDialog(windows.main, {
       title: '导出视觉预设',
       defaultPath: defaultName || 'mineradio-preset.json',
@@ -236,9 +266,17 @@ export function registerIpc() {
   });
   ipcMain.handle('export:saveVideo', (_e, base64, filename) => {
     try {
+      if (typeof base64 !== 'string' || !base64) return { ok: false, reason: '录制内容为空' };
       const safe = String(filename).replace(/[\\/:*?"<>|]/g, '_');
       const dir = app.getPath('downloads');
-      const path = join(dir, safe);
+      let path = join(dir, safe);
+      // 同名不静默覆盖:追加序号
+      if (existsSync(path)) {
+        const dot = safe.lastIndexOf('.');
+        const stem = dot > 0 ? safe.slice(0, dot) : safe;
+        const ext = dot > 0 ? safe.slice(dot) : '';
+        for (let n = 2; existsSync(path); n++) path = join(dir, `${stem}(${n})${ext}`);
+      }
       writeFileSync(path, Buffer.from(base64, 'base64'));
       return { ok: true, path };
     } catch (e) {
@@ -255,6 +293,11 @@ export function registerIpc() {
   });
   ipcMain.handle('cover:custom', async (_e, albumKey, srcPath) => {
     try {
+      if (typeof albumKey !== 'string' || !albumKey
+        || albumKey === '__proto__' || albumKey === 'constructor' || albumKey === 'prototype') {
+        return { ok: false, reason: '无效的专辑名' };
+      }
+      if (typeof srcPath !== 'string' || !srcPath) return { ok: false, reason: '未选择图片' };
       const { copyFileSync } = await import('node:fs');
       const { getCoverDir } = await import('./metadata.js');
       const dir = getCoverDir();
@@ -287,18 +330,26 @@ export function registerIpc() {
   ipcMain.handle('translation:getConfig', () => translation.getConfig());
   ipcMain.handle('translation:set', (_e, patch) => translation.setConfig(patch || {}));
   ipcMain.handle('translation:test', () => translation.testTranslation());
-  ipcMain.handle('translation:translate', (_e, lines, targetLang) => translation.translateLines(lines || [], targetLang));
+  ipcMain.handle('translation:translate', (_e, lines, targetLang) =>
+    translation.translateLines(Array.isArray(lines) ? lines.map(String) : [], targetLang));
   ipcMain.handle('backup:export', async () => backup.exportBackup(windows.main));
   ipcMain.handle('backup:import', async () => backup.importBackup(windows.main));
   ipcMain.handle('backup:relaunch', () => backup.relaunchApp());
 
   // ---- 桌面歌词 ----
+  // show/hide 统一持久化 visible 并广播:主窗徽章与歌词窗自关(dl:hide)后不再脱节
   ipcMain.on('dl:show', () => {
     getStore('config').data.desktopLyrics.visible = true;
     getStore('config').scheduleSave();
     createDesktopLyricsWindow();
+    broadcast('dl:configChanged', getStore('config').data.desktopLyrics);
   });
-  ipcMain.on('dl:hide', () => closeDesktopLyricsWindow());
+  ipcMain.on('dl:hide', () => {
+    getStore('config').data.desktopLyrics.visible = false;
+    getStore('config').scheduleSave();
+    closeDesktopLyricsWindow();
+    broadcast('dl:configChanged', getStore('config').data.desktopLyrics);
+  });
   ipcMain.on('dl:lock', (_e, locked) => {
     getStore('config').data.desktopLyrics.locked = !!locked;
     getStore('config').scheduleSave();
@@ -309,9 +360,13 @@ export function registerIpc() {
     }
   });
   ipcMain.on('dl:config', (_e, patch) => {
-    Object.assign(getStore('config').data.desktopLyrics, patch);
+    const dl = getStore('config').data.desktopLyrics;
+    for (const [k, v] of Object.entries(patch || {})) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      dl[k] = v;
+    }
     getStore('config').scheduleSave();
-    broadcast('dl:configChanged', getStore('config').data.desktopLyrics);
+    broadcast('dl:configChanged', dl);
   });
 
   // ---- 更新 ----
@@ -319,6 +374,7 @@ export function registerIpc() {
   ipcMain.handle('update:download', () => updater.downloadUpdate());
   ipcMain.handle('update:install', () => updater.installUpdate());
   ipcMain.handle('update:skip', (_e, version) => {
+    if (typeof version !== 'string' || !version) return;
     getStore('config').data.update.skippedVersion = version;
     getStore('config').scheduleSave();
   });

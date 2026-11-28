@@ -45,8 +45,6 @@ export function dsfToPcm(buf) {
   const pcm = new Int16Array(pcmFrames * channelNum);
 
   // DSD 数据按 (block 4096B × channel) 交错;位流:1 → +1, 0 → -1
-  const bitsTotal = Math.floor(dataSize * 8 / channelNum / DECIM) * DECIM * channelNum;
-  const dataEnd = dataOffset + Math.min(dataSize, Math.ceil(info.sampleCount * channelNum / (bitsPerSample === 8 ? 1 : 8)));
 
   // 预计算表:字节 → 8 个位值(LSB first / MSB first)
   const table = new Int8Array(256 * 8);
@@ -58,15 +56,19 @@ export function dsfToPcm(buf) {
   }
 
   const blocksTotal = Math.ceil(dataSize / (blockSizePerChannel * channelNum));
-  let pcmPos = 0;
+  // 满块时每通道产出的 PCM 帧数(4096B × 8bit / 16:1 = 2048)
+  const framesPerBlock = Math.floor((blockSizePerChannel * 8) / DECIM);
+  let frameBase = 0; // 当前块的第一帧号
   let acc = 0; // 16 位累加器
   let accCount = 0;
 
-  for (let blk = 0; blk < blocksTotal && pcmPos < pcm.length; blk++) {
+  // 关键:块内按"通道整块"排列,同一位流段的 decimated 样本属于同一批帧。
+  // 每通道用独立样本计数 ds 定位帧号(frameBase + ds),多声道才不会交错错位。
+  for (let blk = 0; blk < blocksTotal && frameBase < pcmFrames; blk++) {
     for (let ch = 0; ch < channelNum; ch++) {
       const blockStart = dataOffset + (blk * channelNum + ch) * blockSizePerChannel;
       const blockEnd = Math.min(blockStart + blockSizePerChannel, dataOffset + dataSize);
-      const bytes = bitsPerSample === 8 ? 1 : 8;
+      let ds = 0; // 本通道块内已 decimated 的样本序号
       for (let bp = blockStart; bp < blockEnd; bp++) {
         const byte = buf[bp];
         for (let k = 0; k < 8; k++) {
@@ -74,19 +76,16 @@ export function dsfToPcm(buf) {
           if (++accCount === DECIM) {
             // [-16,16] → [-32767,32767]
             const v = Math.round((acc / DECIM) * 32000);
-            const frameIdx = Math.floor(pcmPos / channelNum);
-            if (frameIdx < pcmFrames) {
-              pcm[frameIdx * channelNum + ch] = v;
-              pcmPos++;
-            }
             acc = 0; accCount = 0;
-            if (pcmPos >= pcm.length) break;
+            const fi = frameBase + ds++;
+            if (fi < pcmFrames) pcm[fi * channelNum + ch] = v;
+            else { ds = framesPerBlock; break; } // 已写满,结束本通道块
           }
         }
-        if (pcmPos >= pcm.length) break;
+        if (ds >= framesPerBlock) break;
       }
-      if (pcmPos >= pcm.length) break;
     }
+    frameBase += framesPerBlock;
   }
 
   return {

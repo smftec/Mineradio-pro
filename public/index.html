@@ -159,6 +159,8 @@
 
   <audio id="audioA"></audio>
   <audio id="audioB"></audio>
+  <!-- Folia 子界面「导入音乐文件」依赖此选择器(folia-host importFiles RPC);change 处理在 app.js -->
+  <input type="file" id="file-input" multiple accept="audio/*,.ape,.dsf,.dff" hidden>
 
   <script type="module" src="./js/app.js"></script>
   <script type="module" src="./js/visualizer.js"></script>

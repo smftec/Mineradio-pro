@@ -1,6 +1,4 @@
 // 迷你播放器:接收主窗状态,发送控制命令
-import { fmtTime, esc } from './api.js';
-
 const api = window.mpro;
 let latest = null;
 

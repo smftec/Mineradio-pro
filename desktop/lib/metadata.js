@@ -76,8 +76,11 @@ export async function readMetadata(filePath) {
         const { openSync, readSync, closeSync } = await import('node:fs');
         const fd = openSync(filePath, 'r');
         const head = Buffer.alloc(200);
-        readSync(fd, head, 0, 200, 0);
-        closeSync(fd);
+        try {
+          readSync(fd, head, 0, 200, 0);
+        } finally {
+          closeSync(fd); // readSync 抛错(文件被占用/删除中)时也必须释放句柄
+        }
         const info = parseDsf(head);
         const meta = await mm.parseFile(filePath);
         meta.format.duration = info.durationSec;

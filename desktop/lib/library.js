@@ -2,7 +2,7 @@
 import chokidar from 'chokidar';
 import { readdirSync, statSync, existsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
-import { join, extname, basename, dirname } from 'node:path';
+import { join, extname, basename, dirname, normalize } from 'node:path';
 import { createHash } from 'node:crypto';
 import { getStore } from './store.js';
 import { readMetadata, initMetadata, ensureThumbs } from './metadata.js';
@@ -46,13 +46,17 @@ function toTrack(path, meta) {
 }
 
 // mpro:// 协议白名单:精确匹配索引,或位于受监控的曲库文件夹内
+// 先 normalize 消除 .. / . 段再做前缀校验,字面量 ".." 无法绕过
 export function isAllowedMediaPath(p) {
-  if (tracks.has(trackIdOf(p))) return true;
+  if (typeof p !== 'string' || !p || p.includes('\u0000')) return false;
+  let norm;
+  try { norm = normalize(p).toLowerCase(); } catch { return false; }
+  if (norm.split('\\').includes('..')) return false;
+  if (tracks.has(trackIdOf(norm))) return true;
   const folders = getStore('library').data.folders || [];
-  const norm = p.toLowerCase();
   for (const f of folders) {
-    const nf = f.toLowerCase().replace(/[\\/]+$/, '');
-    if (norm.startsWith(nf + '\\') || norm.startsWith(nf + '/')) return true;
+    const nf = normalize(f).toLowerCase().replace(/[\\/]+$/, '');
+    if (norm.startsWith(nf + '\\')) return true;
   }
   return false;
 }
@@ -88,8 +92,8 @@ function removeFile(path) {
   }
 }
 
-// 递归收集音频文件
-function walk(dir, out) {
+// 递归收集音频文件;unsupportedOut 收集"识别但暂不支持"的格式(如 .dff)
+function walk(dir, out, unsupportedOut) {
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
@@ -99,8 +103,12 @@ function walk(dir, out) {
   for (const e of entries) {
     if (e.name.startsWith('.')) continue;
     const p = join(dir, e.name);
-    if (e.isDirectory()) walk(p, out);
-    else if (AUDIO_EXT.has(extname(e.name).toLowerCase())) out.push(p);
+    if (e.isDirectory()) walk(p, out, unsupportedOut);
+    else {
+      const e2 = extname(e.name).toLowerCase();
+      if (AUDIO_EXT.has(e2)) out.push(p);
+      else if (unsupportedOut && UNSUPPORTED_EXT.has(e2)) unsupportedOut.push(p);
+    }
   }
 }
 
@@ -114,11 +122,10 @@ export async function scanFolders(folders) {
     for (const folder of folders) {
       if (!existsSync(folder)) continue;
       const files = [];
-      walk(folder, files);
-      // 统计暂不支持的格式(如 APE/DSD),扫描结束后提示
-      for (const f of files) {
-        if (UNSUPPORTED_EXT.has(extname(f).toLowerCase())) unsupported++;
-      }
+      const unsupportedFiles = [];
+      walk(folder, files, unsupportedFiles);
+      // 统计暂不支持的格式(如 DFF),扫描结束后提示
+      unsupported += unsupportedFiles.length;
       const total = files.length;
       let done = 0;
       // 并发 4 解析
@@ -143,12 +150,12 @@ export async function scanFolders(folders) {
     // 扫描完成补齐封面缩略(新解析曲目)
     try {
       const n = ensureThumbs(allTracks());
-      if (n > 0) { store.scheduleSave(); console.log('[thumbs] ensured after scan:', n); }
+      if (n > 0) { getStore('library').scheduleSave(); console.log('[thumbs] ensured after scan:', n); }
     } catch (e) { console.error('[thumbs]', e.message); }
   } finally {
     scanning = false;
   }
-  send('library:changed', { tracks: allTracks() });
+  send('library:changed', { tracks: tracksForUi() });
   return { ok: true, added, unsupported };
 }
 
@@ -182,7 +189,7 @@ export async function initLibrary() {
       const n = ensureThumbs(allTracks());
       if (n > 0) {
         store.scheduleSave();
-        send('library:changed', { tracks: allTracks() });
+        send('library:changed', { tracks: tracksForUi() });
         console.log('[thumbs] ensured:', n);
       }
     } catch (e) { console.error('[thumbs]', e.message); }
@@ -210,7 +217,7 @@ async function syncChangedFiles() {
     }
   });
   await Promise.all(workers);
-  if (changed) send('library:changed', { tracks: allTracks() });
+  if (changed) send('library:changed', { tracks: tracksForUi() });
 }
 
 export function startWatcher(folders) {
@@ -263,21 +270,33 @@ export function removeFolder(folder) {
   }
   store.scheduleSave();
   startWatcher(store.data.folders);
-  send('library:changed', { tracks: allTracks() });
+  send('library:changed', { tracks: tracksForUi() });
 }
 
 export async function addFiles(paths) {
   let added = 0;
+  let unsupported = 0;
   for (const p of paths) {
+    // 识别但暂不支持解码的格式(如 .dff):计入提示而非静默忽略
+    if (UNSUPPORTED_EXT.has(extname(p).toLowerCase())) { unsupported++; continue; }
     const isNew = !tracks.has(trackIdOf(p));
     if (await indexFile(p, { silent: true }) && isNew) added++;
   }
-  send('library:changed', { tracks: allTracks() });
+  send('library:changed', { tracks: tracksForUi() });
   return { ok: true, added, unsupported };
 }
 
 export function allTracks() {
   return [...tracks.values()];
+}
+
+// UI 载荷:剥离内嵌歌词全文(歌词经 lyrics:get 按需获取;万首库每次变更推送可省数十 MB 克隆)
+export function tracksForUi() {
+  return [...tracks.values()].map((t) => {
+    if (!t.lyrics) return t;
+    const { lyrics, ...rest } = t;
+    return rest;
+  });
 }
 
 export function getTrack(id) {

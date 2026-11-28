@@ -1,7 +1,7 @@
 // 通用 JSON 持久化:防抖写入,退出时 flush
 import electron from 'electron';
 const { app } = electron;
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 
 function deepMerge(defaults, src) {
@@ -40,6 +40,8 @@ class Store {
       }
     } catch (e) {
       console.error(`[store] load ${this.name} failed:`, e.message);
+      // 损坏文件留档(抢救排查),而不是直接被下一次 save 覆盖丢失
+      try { renameSync(this.file, this.file + '.corrupt-' + Date.now()); } catch { /* ignore */ }
       this.data = structuredClone(this.defaults);
     }
   }
@@ -47,7 +49,10 @@ class Store {
   save() {
     try {
       mkdirSync(this.dir, { recursive: true });
-      writeFileSync(this.file, JSON.stringify(this.data, null, 1));
+      // 原子写:先写临时文件再 rename 覆盖,断电/崩溃不再留下截断 JSON
+      const tmp = this.file + '.tmp';
+      writeFileSync(tmp, JSON.stringify(this.data, null, 1));
+      renameSync(tmp, this.file);
       this._dirty = false;
     } catch (e) {
       console.error(`[store] save ${this.name} failed:`, e.message);

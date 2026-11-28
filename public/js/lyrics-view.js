@@ -191,6 +191,8 @@ const view = {
   setSeekHandler(fn) { this._onSeek = fn; },
 
   close() {
+    // 导出进行中先收尾:停止按钮在视图 DOM 内,视图移除后导出将失去唯一手动停止手段
+    if (window.__exportActive) { try { window.__stopExport?.(); } catch { /* ignore */ } }
     for (const u of this.unsubs) u();
     this.unsubs = [];
     window.__lyricsOverlay = false;

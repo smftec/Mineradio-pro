@@ -41,23 +41,23 @@ export function trackTable(tracks, playingId) {
   if (!tracks.length) return '';
   const limited = tracks.length > PAGE_SIZE;
   const shown = limited ? tracks.slice(0, PAGE_SIZE) : tracks;
-  return `<table class="track-table"><tbody>
+  const more = limited ? `<div id="list-more" class="val" style="text-align:center;padding:12px;color:var(--faint)">滚动加载更多…</div>` : '';
+  return `<table class="track-table"><tbody class="track-body">
     ${shown.map((t, i) => trackRow(t, i, playingId)).join('')}
-  </tbody>${limited ? '</table><div id="list-more" class="val" style="text-align:center;padding:12px;color:var(--faint)">滚动加载更多…</div><table style="display:none"><tbody class="track-more"></tbody>' : ''}
-  </tbody></table>`;
+  </tbody></table>${more}`;
 }
 
 // 增量列表注册:渲染后调用;滚动近底部自动追加下一页并逐行绑定
-// 换视图/重渲染时先摘除上一个监听:同一槽位,防累积泄漏(#content 持久存在)
+// 无论本次是否走增量路径,都先摘除上一个监听:换到非增量视图(设置/首页/队列等)时旧监听不得滞留在持久的 #content 上
 let activeIncScroll = null;
 export function setupIncrementalList(root, state, tracks, playlistId = null) {
+  const content = document.getElementById('content');
+  if (activeIncScroll) { content.removeEventListener('scroll', activeIncScroll); activeIncScroll = null; }
   if (tracks.length <= PAGE_SIZE) return;
   Object.assign(listCtx, { tracks, playingId: state.playingId, playlistId, state, offset: PAGE_SIZE });
-  const tbody = root.querySelector('.track-more');
+  const tbody = root.querySelector('.track-body');
   const sentinel = root.querySelector('#list-more');
   if (!tbody || !sentinel) return;
-  const content = document.getElementById('content');
-  if (activeIncScroll) content.removeEventListener('scroll', activeIncScroll);
   const onScroll = () => {
     if (listCtx.offset >= listCtx.tracks.length) {
       content.removeEventListener('scroll', onScroll);
@@ -65,31 +65,27 @@ export function setupIncrementalList(root, state, tracks, playlistId = null) {
       sentinel.remove();
       return;
     }
-    const el = content;
-    if (el.scrollTop + el.clientHeight < el.scrollHeight - 500) return;
-    appendBatch(root, tbody, sentinel);
+    if (content.scrollTop + content.clientHeight < content.scrollHeight - 500) return;
+    appendBatch(tbody, sentinel);
   };
   content.addEventListener('scroll', onScroll);
   activeIncScroll = onScroll;
 }
 
-function appendBatch(root, tbody, sentinel) {
+function appendBatch(tbody, sentinel) {
   const start = listCtx.offset;
   const batch = listCtx.tracks.slice(start, start + PAGE_SIZE);
-  const playingId = listCtx.playingId;
   const frag = document.createElement('tbody');
-  frag.innerHTML = batch.map((t, i) => trackRow(t, start + i, playingId)).join('');
+  frag.innerHTML = batch.map((t, i) => trackRow(t, start + i, listCtx.playingId)).join('');
+  // 追加行与首屏行同权:逐行绑定点击/右键/艺术家·专辑跳转 + 队列/菜单按钮
   for (const tr of frag.children) {
-    bindTrackRow(tr, listCtx.tracks, start + [...root.querySelectorAll('tr[data-id]')].indexOf(tr) + start, listCtx.playlistId);
-    listCtx.state?.bindRowExtras?.(tr, listCtx.tracks, listCtx.playlistId);
+    bindTableRow(tr, listCtx.state, listCtx.tracks, listCtx.playlistId);
+    bindRowActions(tr, listCtx.state, listCtx.tracks, listCtx.playlistId);
   }
   while (frag.firstChild) tbody.appendChild(frag.firstChild);
   listCtx.offset += PAGE_SIZE;
   if (listCtx.offset >= listCtx.tracks.length) sentinel.remove();
 }
-
-// 行级绑定(增量追加用)
-function bindTrackRow(tr, tracks, playlistId) { /* 由 bindTable 的委托实现覆盖,此处保留占位 */ }
 
 // 占位首字符:跳过书名号/引号/括号等前导标点,取首个字母/汉字
 function initialOf(name) {
@@ -283,10 +279,14 @@ function viewGroupDetail(root, state, kind, value) {
   root.querySelector('#btn-shuffle-all')?.addEventListener('click', () => {
     if (sorted.length) state.playFromList(sorted, Math.floor(Math.random() * sorted.length));
   });
-  // 艺术家页专辑卡导航(bindCards 的通用绑定无法覆盖动态插入,此处单独绑)
-  root.querySelectorAll('.dh-albums-head + .grid [data-nav]').forEach((el) => {
+  // 艺术家页专辑卡导航 + 播放(bindCards 的通用绑定无法覆盖动态插入,此处单独绑)
+  root.querySelectorAll('.dh-albums-head + .grid .card[data-nav]').forEach((el) => {
     el.addEventListener('click', (e) => {
-      if (e.target.closest('.card-play')) return;
+      if (e.target.closest('.card-play')) {
+        const albumTracks = sortDefault(sorted.filter((x) => (x.album || '未知专辑') === el.dataset.value));
+        if (albumTracks.length) state.playAll(albumTracks);
+        return;
+      }
       state.navigate(el.dataset.nav, { value: el.dataset.value });
     });
   });
@@ -463,20 +463,25 @@ function bindCards(root, state) {
 }
 
 export function bindTable(root, state, tracks, playlistId = null) {
-  root.querySelectorAll('tr[data-id]').forEach((tr) => bindTableRow(tr, state, tracks, playlistId));
-  root.querySelectorAll('.act-queue').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const t = tracks.find((x) => x.id === btn.dataset.id);
-      if (t) state.enqueue(t);
-    });
+  root.querySelectorAll('tr[data-id]').forEach((tr) => {
+    bindTableRow(tr, state, tracks, playlistId);
+    bindRowActions(tr, state, tracks, playlistId);
   });
-  root.querySelectorAll('.act-menu').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const t = tracks.find((x) => x.id === btn.dataset.id);
-      if (t) state.showTrackMenu(e, tracks.find((x) => x.id === btn.dataset.id), playlistId);
-    });
+}
+
+// 行内按钮绑定(队列/菜单;首屏行与增量追加行共用)
+function bindRowActions(tr, state, tracks, playlistId) {
+  const q = tr.querySelector('.act-queue');
+  if (q) q.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const t = tracks.find((x) => x.id === q.dataset.id);
+    if (t) state.enqueue(t);
+  });
+  const m = tr.querySelector('.act-menu');
+  if (m) m.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const t = tracks.find((x) => x.id === m.dataset.id);
+    if (t) state.showTrackMenu(e, t, playlistId);
   });
 }
 

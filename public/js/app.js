@@ -1,10 +1,10 @@
 // 主窗口入口:状态 + 路由 + 播放条 + 公共交互
 import { api, appInfo, coverUrl, thumbUrl, fmtTime, esc, toast } from './api.js';
 import { player } from './player.js';
-import { renderView, renderHome, renderRecordWall, bindTable, bindDragReorder, EQ_BARS, trackTable, ACTIONS_PLAY_ALL } from './views.js';
+import { renderView, renderHome, renderRecordWall, bindTable, bindDragReorder, EQ_BARS, trackTable, ACTIONS_PLAY_ALL, setupIncrementalList } from './views.js';
 import { setVisualParams } from './visual-modes.js';
 import { registerSpectrum } from './visualizer.js';
-import { renderSettings, renderUpdateStatus } from './settings-view.js';
+import { renderSettings, renderUpdateStatus, teardownSettingsNav } from './settings-view.js';
 import { openLyricsView, closeLyricsView, isLyricsOpen } from './lyrics-view.js';
 
 // ---------------- 全局状态 ----------------
@@ -25,7 +25,7 @@ const state = {
   trackById(id) { return this.trackMap.get(id) || null; },
 
   navigate(view, params = null) {
-    if (view === '__playlists') { view = 'library'; this.openPlaylistsView(); return; }
+    if (view === '__playlists') return this.navigate('playlists');
     this.view = view;
     this.params = params;
     document.querySelectorAll('.nav-item[data-view]').forEach((n) => {
@@ -39,8 +39,13 @@ const state = {
     const root = document.getElementById('view-root');
     // 频谱注册随视图切换(home 有专用 canvas)
     if (this._homeUnreg) { this._homeUnreg(); this._homeUnreg = null; }
+    // 离开设置页:摘除 scroll-spy(闭包持有整棵分离 DOM,且在其他视图滚动时持续空转)
+    if (this.view !== 'settings') teardownSettingsNav();
     if (this.view === 'settings') {
       renderSettings(root, this);
+      $('pb-queue').classList.remove('active');
+    } else if (this.view === 'playlists') {
+      this.openPlaylistsView();
       $('pb-queue').classList.remove('active');
     } else if (this.view === 'queue') {
       renderQueueView(root);
@@ -101,6 +106,8 @@ state.enqueue = (t) => {
 
 // ---------------- 播放条 ----------------
 const $ = (id) => document.getElementById(id);
+const PB_RATES = [1, 1.25, 1.5, 2, 0.75];
+let pbRateIdx = 0;
 
 function updatePlaybarTrack(t) {
   state.playingId = t?.id || null;
@@ -234,29 +241,23 @@ function bindPlaybar() {
   });
   $('pb-mini').addEventListener('click', () => api.send('mini:open'));
   // 播放速度循环(1.0 → 1.25 → 1.5 → 2.0 → 0.75 → 1.0)
-  const rates = [1, 1.25, 1.5, 2, 0.75];
-  let rateIdx = 0;
+  // rates/rateIdx 提升为模块级:启动时恢复上次速度需要同步修正索引
   $('pb-rate').addEventListener('click', () => {
-    rateIdx = (rateIdx + 1) % rates.length;
-    player.setRate(rates[rateIdx]);
-    $('pb-rate-text').textContent = rates[rateIdx] + 'x';
-    toast('播放速度 ' + rates[rateIdx] + 'x', 1500);
+    pbRateIdx = (pbRateIdx + 1) % PB_RATES.length;
+    player.setRate(PB_RATES[pbRateIdx]);
+    $('pb-rate-text').textContent = PB_RATES[pbRateIdx] + 'x';
+    toast('播放速度 ' + PB_RATES[pbRateIdx] + 'x', 1500);
   });
-  // 恢复上次速度
-  const savedRate = window.__state?.config?.playbackRate;
-  if (savedRate && savedRate !== 1) {
-    player.setRate(savedRate);
-    $('pb-rate-text').textContent = savedRate + 'x';
-  }
   // 喜欢:真实存储(config.favorites)
   $('pb-fav').addEventListener('click', async (e) => {
     if (!player.current) { toast('先播放一首歌,再点喜欢'); return; }
+    const track = player.current; // await 之后 current 可能已切歌,先捕获
     const btn = e.currentTarget; // await 之后 currentTarget 会被置空,先存引用
-    const r = await api.invoke('fav:toggle', player.current.id);
+    const r = await api.invoke('fav:toggle', track.id);
     state.config.favorites = r.favorites;
     btn.classList.toggle('active', r.fav);
     btn.style.color = r.fav ? 'var(--danger)' : '';
-    toast(r.fav ? `已收藏「${player.current.title}」` : `已取消收藏「${player.current.title}」`);
+    toast(r.fav ? `已收藏「${track.title}」` : `已取消收藏「${track.title}」`);
     if (state.view === 'favorites') state.render();
   });
 
@@ -285,6 +286,8 @@ function bindChrome() {
     state.updateDlBadge(on);
     api.invoke('config:set', { desktopLyrics: { visible: on } });
   });
+  // 桌面歌词窗自关(dl:hide)等由主进程广播回来,徽章保持同步
+  api.on('dl:configChanged', (dl) => { if (dl && typeof dl.visible === 'boolean') state.updateDlBadge(dl.visible); });
   $('nav-mini').addEventListener('click', () => api.send('mini:open'));
 
   // 更新徽标 → 设置页
@@ -431,10 +434,12 @@ function createPlaylistModal(_name = '', cb) {
   const ok = async () => {
     const v = input.value.trim();
     if (!v) return;
-    await api.invoke('pl:create', v, []);
-    mask.remove();
-    await reloadPlaylists();
-    cb?.(v);
+    try {
+      await api.invoke('pl:create', v, []);
+      mask.remove();
+      await reloadPlaylists();
+      cb?.(v);
+    } catch (err) { toast('创建失败:' + (err?.message || err), 4000); mask.remove(); }
   };
   mask.querySelector('#pl-ok').addEventListener('click', ok);
   mask.querySelector('#pl-cancel').addEventListener('click', () => mask.remove());
@@ -451,12 +456,20 @@ state.renamePlaylist = function (pl) {
   const input = mask.querySelector('#rn-input');
   input.focus();
   input.select();
-  mask.querySelector('#rn-ok').addEventListener('click', async () => {
+  const ok = async () => {
     const v = input.value.trim();
-    if (v) { await api.invoke('pl:rename', pl.id, v); await reloadPlaylists(); state.render(); }
+    if (v) {
+      try {
+        await api.invoke('pl:rename', pl.id, v);
+        await reloadPlaylists();
+        state.render();
+      } catch (err) { toast('重命名失败:' + (err?.message || err), 4000); }
+    }
     mask.remove();
-  });
+  };
+  mask.querySelector('#rn-ok').addEventListener('click', ok);
   mask.querySelector('#rn-cancel').addEventListener('click', () => mask.remove());
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') ok(); if (e.key === 'Escape') mask.remove(); });
 };
 
 state.deletePlaylist = async function (pl) {
@@ -636,7 +649,7 @@ function renderQueueView(root) {
   const nowT = curIdx >= 0 ? player.queue[curIdx] : null;
   const upcoming = player.queue.map((t, i) => ({ t, i })).filter(({ i }) => i !== curIdx);
   const qRow = ({ t, i }, isNow) => `<tr data-id="${t.id}" class="${isNow ? 'playing' : ''}">
-        <td class="t-num">${isNow ? EQ_BARS : i + 1}</td>
+        <td class="t-num" data-i="${i}">${isNow ? EQ_BARS : i + 1}</td>
         <td style="max-width:340px"><div class="t-title-cell">
           <img class="t-cover" src="${thumbUrl(t) || './assets/default-cover.png'}" loading="lazy" alt="" onerror="this.src='./assets/default-cover.png'">
           <div style="min-width:0"><div class="t-title">${esc(t.title)}</div></div>
@@ -687,7 +700,8 @@ function renderFavoritesView(root) {
     </div>`}`;
   if (tracks.length) {
     bindTable(root, state, tracks);
-    if (tracks.length > 1) bindDragReorder(root, (f, t, b) => state.reorderPlaylist(pl, f, t, b));
+    // 收藏超过一页时同样接入增量渲染(trackTable 会截断到 120 行)
+    setupIncrementalList(root, state, tracks);
     root.querySelector('#btn-play-all')?.addEventListener('click', () => state.playAll(tracks));
   }
 }
@@ -768,12 +782,12 @@ state.showTrackMenu = function (e, track, playlistId) {
           if (r.ok) {
             toast(`封面已设置(按专辑「${albumKey}」生效)`, 5000, 'success');
             // 更新所有同专辑曲目的封面引用
-            for (const t of st.tracks) {
+            for (const t of state.tracks) {
               if ((t.album || '未知专辑') === albumKey) { t.cover = r.path; t.thumb = ''; }
             }
             state.render();
           } else if (r.reason) toast('设置失败:' + r.reason, 4000);
-        });
+        }).catch((err) => toast('设置失败:' + (err?.message || err), 4000));
       });
     } },
     { label: '打开文件位置', icon: 'folder', act: () => api.invoke('lib:reveal', track.path) });
@@ -858,6 +872,20 @@ state.updateDlBadge = function (on) {
 
 // ---------------- 曲库事件 ----------------
 function bindLibraryEvents() {
+  // Folia 子界面「导入音乐文件」(folia-host importFiles → #file-input)
+  const fileInput = document.getElementById('file-input');
+  fileInput?.addEventListener('change', async () => {
+    const files = [...fileInput.files];
+    fileInput.value = '';
+    if (!files.length) return;
+    const paths = files.map((f) => window.mpro.getPathForFile(f)).filter(Boolean);
+    if (!paths.length) { toast('无法读取所选文件的路径'); return; }
+    toast(`正在导入 ${paths.length} 个文件…`);
+    const r = await api.invoke('lib:addFiles', paths);
+    toast(`导入完成,新增 ${r.added} 首${r.unsupported ? `,${r.unsupported} 个暂不支持的文件` : ''}`);
+  });
+  // 歌单变更广播(Folia 增删歌单/歌曲后主窗侧边栏与视图同步)
+  api.on('pl:changed', () => { reloadPlaylists(); });
   api.on('library:changed', ({ tracks }) => {
     setTracks(tracks);
     state.render();
@@ -872,6 +900,9 @@ function bindLibraryEvents() {
   api.on('library:removed', ({ id }) => {
     state.tracks = state.tracks.filter((t) => t.id !== id);
     state.trackMap.delete(id);
+    // 同步清理播放队列,队列视图/迷你窗口不再显示已删除的曲目
+    const qi = player.queue.findIndex((t) => t.id === id);
+    if (qi >= 0) player.removeAt(qi);
     if (state.playingId === id) state.playingId = null;
   });
 
@@ -887,7 +918,9 @@ function bindLibraryEvents() {
       <div class="progress-track"><div class="progress-fill" style="width:${total ? (done / total) * 100 : 0}%"></div></div>
       <div style="color:var(--faint)">${done} / ${total} · 新增 ${added}</div>`;
     if (done >= total && total > 0) {
-      setTimeout(() => { scanEl?.remove(); scanEl = null; }, 1200);
+      // 代次校验:1200ms 内新扫描开始时,不得摘除正在显示的浮条
+      const my = scanEl;
+      setTimeout(() => { if (scanEl === my) { my.remove(); scanEl = null; } }, 1200);
     }
   });
 }
@@ -976,6 +1009,13 @@ async function boot() {
   player.setEq(state.config.eq || {});
   $('pb-volfill').style.width = player.volume * 100 + '%';
   state.updateDlBadge(!!state.config.desktopLyrics?.visible);
+  // 恢复上次播放速度(必须在 config:get 之后;此前写在 bindPlaybar 里读不到 config,永远不生效)
+  const savedRate = state.config.playbackRate;
+  if (savedRate && savedRate !== 1) {
+    player.setRate(savedRate);
+    pbRateIdx = Math.max(0, PB_RATES.indexOf(savedRate));
+    $('pb-rate-text').textContent = savedRate + 'x';
+  }
 
   // 曲库 / 歌单 / 统计
   await Promise.all([state.reloadLibrary(), reloadPlaylists()]);
@@ -1013,12 +1053,13 @@ async function boot() {
   window.__startSleepTimer = (minutes) => player.startSleepTimer(minutes, () => toast('睡眠定时器时间到,播放已暂停', 5000));
   window.__stopSleepTimer = () => player.stopSleepTimer();
   // 跨重启恢复:config.sleepTimer.endsAt 仍在未来则续跑
+  // 提前 3 秒启动定时器,让 3 秒渐出恰好落在承诺时刻(endsAt)上,不多不少
   const savedSleep = state.config.sleepTimer;
   if (savedSleep?.endsAt && savedSleep.endsAt > Date.now() && savedSleep.minutes > 0) {
     const remainMs = savedSleep.endsAt - Date.now();
     setTimeout(() => {
-      player.startSleepTimer(0.01, () => toast('睡眠定时器时间到,播放已暂停', 5000));
-    }, Math.max(0, remainMs - 15000));
+      player.startSleepTimer(3 / 60, () => toast('睡眠定时器时间到,播放已暂停', 5000));
+    }, Math.max(0, remainMs - 3000));
   }
   // Folia 偏好:恢复上次界面选择
   try {
@@ -1051,4 +1092,7 @@ async function boot() {
   }, 8000);
 }
 
-boot();
+boot().catch((err) => {
+  console.error('[boot]', err);
+  try { toast('启动出现问题:' + (err?.message || err), 8000); } catch { /* ignore */ }
+});

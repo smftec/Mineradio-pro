@@ -16,12 +16,14 @@ const user32 = koffi.load('user32.dll');
 const FindWindowW = user32.func('FindWindowW', 'int', ['str16', 'str16']);
 const FindWindowExW = user32.func('FindWindowExW', 'int', ['int', 'int', 'str16', 'str16']);
 const SendMessageW = user32.func('SendMessageW', 'int', ['int', 'uint16', 'int', 'int']);
+const SetParent = user32.func('SetParent', 'int', ['int', 'int']);
+const SetWindowPos = user32.func('SetWindowPos', 'int', ['int', 'int', 'int', 'int', 'int', 'int', 'uint32']);
 const kernel32 = koffi.load('kernel32.dll');
 const GetLastError = kernel32.func('GetLastError', 'uint32', []);
-const SetWindowPos = user32.func('SetWindowPos', 'int', ['int', 'int', 'int', 'int', 'int', 'int', 'uint32']);
 
 let wallpaperWindow = null;
 let mounted = false;
+let wallpaperMode = 'nebula'; // 当前壁纸可视化模式(did-finish-load 后补发,防首挂载消息早于页面监听注册)
 
 // 应用退出时卸载壁纸(窗口销毁自动解除 WorkerW 挂载,桌面恢复)
 app.on('will-quit', () => {
@@ -97,6 +99,10 @@ export function getWallpaperWindow() {
   wallpaperWindow.setIgnoreMouseEvents(true);
   wallpaperWindow.once('ready-to-show', () => { try { wallpaperWindow.showInactive(); } catch {} });
   wallpaperWindow.loadFile(join(__dirname, '..', '..', 'public', 'wallpaper.html'));
+  // 页面加载完成后补发当前模式:挂载消息可能早于渲染端监听注册到达
+  wallpaperWindow.webContents.on('did-finish-load', () => {
+    if (mounted) wallpaperWindow.webContents.send('wallpaper:config', { mode: wallpaperMode });
+  });
   // 静默崩溃恢复
   wallpaperWindow.webContents.on('render-process-gone', (_e, d) => {
     if (d.reason !== 'clean-exit' && wallpaperWindow && !wallpaperWindow.isDestroyed()) {
@@ -115,9 +121,7 @@ export async function mountWallpaper(mode) {
   if (!workerW) return { ok: false, reason: '未找到桌面 WorkerW 层(系统不支持)' };
   win.showInactive();
   const child = hwndOf(win);
-  const r = require('koffi');
-  const u32 = r.load('user32.dll');
-  const SetParent = u32.func('SetParent', 'int', ['int', 'int']);
+  // 复用模块级 koffi 句柄:每次挂载重复 LoadLibrary 会累积 DLL 引用计数
   let target = workerW;
   let ok = target ? SetParent(child, target) : 0;
   if (!ok) {
@@ -135,7 +139,8 @@ export async function mountWallpaper(mode) {
   SetWindowPos(child, 1 /*HWND_BOTTOM*/, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
   mounted = true;
   // 通知渲染端设置可视化模式
-  win.webContents.send('wallpaper:config', { mode: mode || 'nebula' });
+  wallpaperMode = mode || 'nebula';
+  win.webContents.send('wallpaper:config', { mode: wallpaperMode });
   return { ok: true, hwnd: target };
 }
 

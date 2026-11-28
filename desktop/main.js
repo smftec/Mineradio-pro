@@ -70,12 +70,14 @@ if (!gotLock) {
       initStores();
       console.log('[boot] ipc…');
       registerIpc();
-      console.log('[boot] library…');
-      await initLibrary(); // 加载已有索引 + 恢复文件夹监控
+      // 先建窗再加载曲库:曲库存在性检查是同步 IO(existsSync 逐条),
+      // 大曲库/网络盘时放在建窗之前会让用户盯着白屏等数十秒
       console.log('[boot] window…');
       await createMainWindow();
-      // 测试钩子:MPRO_IMPORT=<文件夹> 启动后自动导入并播放(仅开发验证用)
-      if (process.env.MPRO_IMPORT) {
+      console.log('[boot] library…');
+      await initLibrary(); // 加载已有索引 + 恢复文件夹监控
+      // 测试钩子:MPRO_IMPORT=<文件夹> 启动后自动导入并播放(仅开发验证用;打包版禁用)
+      if (process.env.MPRO_IMPORT && !app.isPackaged) {
         const folder = process.env.MPRO_IMPORT;
         setTimeout(async () => {
           try {
