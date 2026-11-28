@@ -48,6 +48,8 @@ export function trackTable(tracks, playingId) {
 }
 
 // 增量列表注册:渲染后调用;滚动近底部自动追加下一页并逐行绑定
+// 换视图/重渲染时先摘除上一个监听:同一槽位,防累积泄漏(#content 持久存在)
+let activeIncScroll = null;
 export function setupIncrementalList(root, state, tracks, playlistId = null) {
   if (tracks.length <= PAGE_SIZE) return;
   Object.assign(listCtx, { tracks, playingId: state.playingId, playlistId, state, offset: PAGE_SIZE });
@@ -55,9 +57,11 @@ export function setupIncrementalList(root, state, tracks, playlistId = null) {
   const sentinel = root.querySelector('#list-more');
   if (!tbody || !sentinel) return;
   const content = document.getElementById('content');
+  if (activeIncScroll) content.removeEventListener('scroll', activeIncScroll);
   const onScroll = () => {
     if (listCtx.offset >= listCtx.tracks.length) {
       content.removeEventListener('scroll', onScroll);
+      if (activeIncScroll === onScroll) activeIncScroll = null;
       sentinel.remove();
       return;
     }
@@ -66,6 +70,7 @@ export function setupIncrementalList(root, state, tracks, playlistId = null) {
     appendBatch(root, tbody, sentinel);
   };
   content.addEventListener('scroll', onScroll);
+  activeIncScroll = onScroll;
 }
 
 function appendBatch(root, tbody, sentinel) {

@@ -3,6 +3,7 @@ import electron from 'electron';
 const { app, BrowserWindow, session } = electron;
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { writeFileSync } from 'node:fs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -12,7 +13,8 @@ app.on('child-process-gone', (_e, details) => {
     console.error('[gpu] crashed — disabling hardware acceleration and relaunching');
     try {
       const flag = global.__gpuFlagPath;
-      if (flag) require('node:fs').writeFileSync(flag, String(Date.now()));
+      // ESM 模块:必须用顶部导入的 writeFileSync(require 在此不可用)
+      if (flag) writeFileSync(flag, String(Date.now()));
       app.relaunch();
       app.exit(0);
     } catch { /* ignore */ }

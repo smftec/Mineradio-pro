@@ -653,6 +653,8 @@ function fmtMB(b) { return b ? (b / 1024 / 1024).toFixed(1) + ' MB' : '—'; }
 function fmtSpeed(b) { return b ? (b / 1024 / 1024).toFixed(1) + ' MB/s' : ''; }
 
 // ---------- 设置页分组导航(sticky 锚点 + scroll-spy) ----------
+let settingsNavSpy = null;
+
 function buildSettingsNav(root) {
   const groups = [...root.querySelectorAll('.set-group')];
   const nav = root.querySelector('#settings-nav');
@@ -669,7 +671,7 @@ function buildSettingsNav(root) {
       target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
   });
-  // scroll-spy
+  // scroll-spy(同一槽位换监听:设置页每次重渲染都走这里,#content 持久存在,防累积泄漏)
   const content = document.getElementById('content');
   const spy = () => {
     let current = groups[0];
@@ -678,6 +680,8 @@ function buildSettingsNav(root) {
     }
     nav.querySelectorAll('.sn-item').forEach((a) => a.classList.toggle('active', a.dataset.for === current.id));
   };
+  if (settingsNavSpy) content.removeEventListener('scroll', settingsNavSpy);
+  settingsNavSpy = spy;
   content.addEventListener('scroll', spy, { passive: true });
   spy();
 }
