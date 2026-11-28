@@ -513,9 +513,9 @@ input[type="password"].set-input {
   letter-spacing: 1px;
 }
 input[type="password"].set-input:focus { border-color: rgba(124, 92, 255, .5); }
-.lv-close {
-  position: absolute; top: 18px; right: 22px; z-index: 3;
-}
+/* 关闭按钮已并入 .lv-toolbar flex 布局(旧版独立定位残留,勿再绝对定位) */
+.lv-close { color: var(--muted); }
+.lv-close:hover { color: var(--text); }
 
 
 /* ============ Home 大屏首页(原版 hero 语言) ============ */
