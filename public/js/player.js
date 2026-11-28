@@ -192,11 +192,15 @@ export const player = {
   },
 
   // 实时频谱(Uint8Array 0~255,无 ctx 或未播放时为低幅值)
+  // 复用同一缓冲:每帧最多 3 个渲染循环调用,避免 60Hz 分配带来的 GC 抖动
+  _specBuf: null,
   getSpectrum() {
     if (!this._analyser) return null;
-    const arr = new Uint8Array(this._analyser.frequencyBinCount);
-    this._analyser.getByteFrequencyData(arr);
-    return arr;
+    if (!this._specBuf || this._specBuf.length !== this._analyser.frequencyBinCount) {
+      this._specBuf = new Uint8Array(this._analyser.frequencyBinCount);
+    }
+    this._analyser.getByteFrequencyData(this._specBuf);
+    return this._specBuf;
   },
 
   _applyEq() {

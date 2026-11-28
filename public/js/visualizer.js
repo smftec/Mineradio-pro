@@ -2,11 +2,13 @@
 import { player } from './player.js';
 
 const registries = new Set();
+let rafId = 0;
 
 export function registerSpectrum(canvas, { bars = 24 } = {}) {
   if (!canvas) return () => {};
   const entry = { canvas, c2d: canvas.getContext('2d'), bars };
   registries.add(entry);
+  if (!rafId) rafId = requestAnimationFrame(frame);
   return () => registries.delete(entry);
 }
 
@@ -23,6 +25,8 @@ function roundRect(c, x, y, w, h, r) {
 }
 
 function frame() {
+  // 无注册画布时停帧(重新注册时由 registerSpectrum 拉起),避免空转 rAF
+  if (!registries.size) { rafId = 0; return; }
   const spec = player.getSpectrum();
   for (const r of registries) {
     if (r.canvas.id === 'pb-spectrum' && window.__lyricsOverlay) continue;
@@ -51,6 +55,5 @@ function frame() {
       roundRect(c2d, i * (bw + gap), h - bh, bw, bh, 2.5);
     }
   }
-  requestAnimationFrame(frame);
+  rafId = requestAnimationFrame(frame);
 }
-requestAnimationFrame(frame);

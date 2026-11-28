@@ -82,6 +82,9 @@
     p.setShuffle(false); p.setRepeat('off');
   };
   window.setPlaybackRate = function (rate) {
+    // 走 player.setRate:同步内部状态,避免切歌后被 player 速率覆盖回去
+    var p = P();
+    if (p && p.setRate) { p.setRate(rate); return; }
     var els = [document.getElementById('audioA'), document.getElementById('audioB')];
     els.forEach(function (el) { if (el) el.playbackRate = Math.max(0.25, Math.min(4, Number(rate) || 1)); });
   };

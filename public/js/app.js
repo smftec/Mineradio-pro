@@ -494,6 +494,8 @@ function renderNavPlaylists() {
 // ---------------- 命令面板(Ctrl+K) ----------------
 const CMDK_ICONS = {
   play: '<path d="M7 4.5v15l13-7.5z" fill="currentColor" stroke="none"/>',
+  next: '<path d="M5 5l9 7-9 7V5z" fill="currentColor" stroke="none"/><rect x="16" y="5" width="2.6" height="14" fill="currentColor" stroke="none"/>',
+  prev: '<path d="M19 5l-9 7 9 7V5z" fill="currentColor" stroke="none"/><rect x="5.4" y="5" width="2.6" height="14" fill="currentColor" stroke="none"/>',
   queue: '<path d="M3 6h13M3 12h13M3 18h9"/><path d="M18 9v9M14.5 13.5h7"/>',
   heart: '<path d="M12 21s-7.5-4.6-10-9.3C.4 8.4 2.4 4.5 6 4.5c2.2 0 3.6 1.2 6 3.8 2.4-2.6 3.8-3.8 6-3.8 3.6 0 5.6 3.9 4 7.2C19.5 16.4 12 21 12 21z"/>',
   home: '<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/>',
@@ -511,6 +513,8 @@ function cmdkCommands(q) {
   const q2 = q.toLowerCase();
   const all = [
     { group: '播放控制', label: player.playing ? '暂停播放' : '继续播放', icon: 'play', act: () => player.toggle() },
+    { group: '播放控制', label: '下一首', icon: 'next', act: () => player.next() },
+    { group: '播放控制', label: '上一首', icon: 'prev', act: () => player.prev() },
     { group: '播放控制', label: '随机播放一首', icon: 'shuffle', act: () => { if (state.tracks.length) state.playFromList(state.tracks, Math.floor(Math.random() * state.tracks.length)); } },
     { group: '导航', label: '打开首页', icon: 'home', act: () => state.navigate('home') },
     { group: '导航', label: '打开曲库', icon: 'library', act: () => state.navigate('library') },
