@@ -97,6 +97,7 @@ export function initStores() {
       fontSize: 34, color: '#7df9ff', stroke: true, dualLine: true, opacity: 0.92,
     },
     mini: { onTop: true },
+    mainBounds: { x: null, y: null, width: null, height: null, maximized: false },
     favorites: [], // 收藏的曲目 id
     shortcuts: { mediaKeys: true },
     sleepTimer: { minutes: 0 },

@@ -106,6 +106,7 @@ export function registerIpc() {
     const folders = getStore('library').data.folders || [];
     return library.scanFolders(folders);
   });
+  ipcMain.handle('lib:dropImport', (_e, paths) => library.dropImport(paths));
   ipcMain.handle('lib:reveal', (_e, filePath) => {
     if (typeof filePath === 'string' && filePath) shell.showItemInFolder(filePath);
     return true;

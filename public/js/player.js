@@ -409,6 +409,24 @@ export const player = {
     else this._emit('queue', {});
   },
 
+  // 下一首播放:插入到当前曲目之后(已在队列中则先移除原位置再插队)
+  addNext(track) {
+    if (!track) return;
+    if (this.current) {
+      const existing = this.queue.findIndex((t) => t.id === track.id);
+      if (existing >= 0 && existing !== this.index) {
+        this.queue.splice(existing, 1);
+        if (existing < this.index) this.index--;
+      }
+      this.queue.splice(this.index + 1, 0, track);
+    } else {
+      // 未在播放:直接入队但不自动起播
+      if (!this.queue.some((t) => t.id === track.id)) this.queue.push(track);
+      this.index = this.queue.length > 1 ? -1 : Math.max(this.index, 0);
+    }
+    this._emit('queue', {});
+  },
+
   removeAt(index) {
     if (index < 0 || index >= this.queue.length) return;
     const wasCurrent = index === this.index;

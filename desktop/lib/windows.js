@@ -1,6 +1,6 @@
 // 窗口管理:主窗口 / 迷你播放器 / 桌面歌词
 import electron from 'electron';
-const { BrowserWindow, app } = electron;
+const { BrowserWindow, app, screen } = electron;
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { existsSync } from 'node:fs';
@@ -60,15 +60,27 @@ export async function createMainWindow() {
     windows.main.show();
     return windows.main;
   }
-  const win = new BrowserWindow({
-    width: 1280, height: 820, minWidth: 1020, minHeight: 660,
+  // 恢复记忆的窗口位置/尺寸(越界校验:显示器热插拔后位置可能落在屏幕外)
+  const saved = getStore('config').data.mainBounds || {};
+  const opts = {
+    width: saved.width || 1280, height: saved.height || 820,
+    minWidth: 1020, minHeight: 660,
     frame: false,
     backgroundColor: '#0b0d14',
     show: false,
     icon: DEV_ICON,
     title: 'Mineradio pro',
     webPreferences: { ...winOpts.webPreferences },
-  });
+  };
+  if (typeof saved.x === 'number' && typeof saved.y === 'number') {
+    const onScreen = screen.getAllDisplays().some((d) => (
+      saved.x >= d.workArea.x - 8 && saved.y >= d.workArea.y - 8
+      && saved.x < d.workArea.x + d.workArea.width && saved.y < d.workArea.y + d.workArea.height
+    ));
+    if (onScreen) { opts.x = saved.x; opts.y = saved.y; }
+  }
+  const win = new BrowserWindow(opts);
+  if (saved.maximized) win.maximize();
   // 主窗经本地 HTTP 服务加载(Folia 同源 iframe 集成前提);服务未就绪时回退 loadFile
   let loaded = false;
   try {
@@ -79,6 +91,27 @@ export async function createMainWindow() {
   if (!loaded) win.loadFile(join(__dirname, '..', '..', 'public', 'index.html'));
   forwardConsole(win);
   win.once('ready-to-show', () => win.show());
+  // 记忆主窗 bounds(防抖;最大化时只记 flag,普通态记实际 bounds)
+  let boundsTimer = null;
+  const saveBounds = () => {
+    clearTimeout(boundsTimer);
+    boundsTimer = setTimeout(() => {
+      if (win.isDestroyed()) return;
+      const cfgStore = getStore('config');
+      const b = cfgStore.data.mainBounds ||= { x: null, y: null, width: null, height: null, maximized: false };
+      b.maximized = win.isMaximized();
+      if (!win.isMaximized() && !win.isMinimized()) {
+        const [x, y] = win.getPosition();
+        const [w, h] = win.getSize();
+        b.x = x; b.y = y; b.width = w; b.height = h;
+      }
+      cfgStore.scheduleSave();
+    }, 300);
+  };
+  win.on('move', saveBounds);
+  win.on('resize', saveBounds);
+  win.on('maximize', saveBounds);
+  win.on('unmaximize', saveBounds);
   win.on('maximize', () => win.webContents.send('win:maximized', true));
   win.on('unmaximize', () => win.webContents.send('win:maximized', false));
   win.on('closed', () => {

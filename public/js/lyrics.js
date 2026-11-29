@@ -122,3 +122,8 @@ $('t-close').addEventListener('click', () => api.send('dl:hide'));
 $('t-bigger').addEventListener('click', () => api.send('dl:config', { fontSize: Math.min(72, cfg.fontSize + 4) }));
 $('t-smaller').addEventListener('click', () => api.send('dl:config', { fontSize: Math.max(16, cfg.fontSize - 4) }));
 $('t-dual').addEventListener('click', () => api.send('dl:config', { dualLine: !cfg.dualLine }));
+// 滚轮调字号(悬停在歌词上直接滚,免找按钮)
+window.addEventListener('wheel', (e) => {
+  const next = Math.max(16, Math.min(72, cfg.fontSize + (e.deltaY < 0 ? 2 : -2)));
+  if (next !== cfg.fontSize) api.send('dl:config', { fontSize: next });
+}, { passive: true });

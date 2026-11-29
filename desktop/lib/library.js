@@ -286,6 +286,26 @@ export async function addFiles(paths) {
   return { ok: true, added, unsupported };
 }
 
+// 拖拽导入:路径混合文件与文件夹,按类型分发(文件夹走完整扫描+watcher)
+export async function dropImport(paths) {
+  const list = (Array.isArray(paths) ? paths : []).filter((p2) => typeof p2 === 'string' && p2);
+  let added = 0;
+  let unsupported = 0;
+  let folders = 0;
+  for (const p2 of list) {
+    let st2 = null;
+    try { st2 = statSync(p2); } catch { continue; }
+    if (st2.isDirectory()) {
+      const r = await addFolder(p2);
+      if (r?.ok) { added += r.added || 0; unsupported += r.unsupported || 0; folders++; }
+    } else if (st2.isFile()) {
+      const r = await addFiles([p2]);
+      if (r?.ok) { added += r.added || 0; unsupported += r.unsupported || 0; }
+    }
+  }
+  return { ok: true, added, unsupported, folders };
+}
+
 export function allTracks() {
   return [...tracks.values()];
 }

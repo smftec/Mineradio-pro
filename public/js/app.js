@@ -229,6 +229,13 @@ function bindPlaybar() {
     $('pb-volfill').style.width = v * 100 + '%';
   };
   volbar.addEventListener('click', setVol);
+  // 播放条任意位置滚轮 = 音量微调(常用播放器习惯)
+  $('playerbar').addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const v = Math.max(0, Math.min(1, player.volume + (e.deltaY < 0 ? 0.05 : -0.05)));
+    player.setVolume(v);
+    $('pb-volfill').style.width = v * 100 + '%';
+  }, { passive: false });
   let volDrag = false;
   volbar.addEventListener('mousedown', () => { volDrag = true; });
   window.addEventListener('mousemove', (e) => { if (volDrag) setVol(e); });
@@ -265,11 +272,23 @@ function bindPlaybar() {
   player.on('state', () => { updatePlayState(); updateProgressUI(); });
   player.on('tick', () => updateProgressUI());
   player.on('queue', () => { if (state.view === 'queue') renderQueueView(document.getElementById('view-root')); });
+  // 队列视图跟随播放:切歌后重渲染并让正在播放行滚入视野(nearest 只在不可见时滚动)
+  player.on('track', () => {
+    if (state.view !== 'queue') return;
+    renderQueueView(document.getElementById('view-root'));
+    const row = [...document.querySelectorAll('#view-root tr[data-id]')].find((tr) => tr.dataset.id === state.playingId);
+    row?.scrollIntoView({ block: 'nearest' });
+  });
   player.on('error', ({ track }) => toast(`无法播放:${track?.title || '未知曲目'}(格式可能不受支持),将自动跳过`));
 }
 
 // ---------------- 标题栏 / 导航 ----------------
 function bindChrome() {
+  // 标题栏空白处双击 = 最大化/还原(交互控件内不触发)
+  $('titlebar').addEventListener('dblclick', (e) => {
+    if (e.target.closest('input, button, .tb-search, .tb-actions, .tb-brand')) return;
+    api.send('win:maximize');
+  });
   $('btn-min').addEventListener('click', () => api.send('win:minimize'));
   $('btn-max').addEventListener('click', () => api.send('win:maximize'));
   $('btn-close').addEventListener('click', () => api.send('win:close'));
@@ -743,6 +762,7 @@ state.showTrackMenu = function (e, track, playlistId) {
   const menu = $('ctx-menu');
   const items = [
     { label: '播放', icon: 'play', act: () => state.playFromList([track], 0) },
+    { label: '下一首播放', icon: 'next', act: () => { player.addNext(track); toast(`已排到下一首:${track.title}`); } },
     { label: '加入队列', icon: 'queue', act: () => state.enqueue(track) },
     { sep: true },
     { label: '查看艺术家', icon: 'artist', act: () => state.navigate('artists', { value: track.albumArtist || track.artist }) },
@@ -903,6 +923,34 @@ function bindLibraryEvents() {
     toast(`正在导入 ${paths.length} 个文件…`);
     const r = await api.invoke('lib:addFiles', paths);
     toast(`导入完成,新增 ${r.added} 首${r.unsupported ? `,${r.unsupported} 个暂不支持的文件` : ''}`);
+  });
+  // 拖拽文件/文件夹到窗口导入
+  let dragDepth = 0;
+  const dropOverlay = document.createElement('div');
+  dropOverlay.id = 'drop-overlay';
+  dropOverlay.innerHTML = '<div>松开以导入音乐</div>';
+  document.body.appendChild(dropOverlay);
+  window.addEventListener('dragenter', (e) => {
+    if (![...e.dataTransfer.types].includes('Files')) return;
+    dragDepth++;
+    dropOverlay.classList.add('active');
+  });
+  window.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) dropOverlay.classList.remove('active');
+  });
+  window.addEventListener('dragover', (e) => e.preventDefault());
+  window.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    dropOverlay.classList.remove('active');
+    const files = [...e.dataTransfer.files];
+    if (!files.length) return;
+    const paths = files.map((f) => window.mpro.getPathForFile(f)).filter(Boolean);
+    if (!paths.length) { toast('无法读取拖入内容的路径'); return; }
+    toast(`正在导入 ${paths.length} 项…`);
+    const r = await api.invoke('lib:dropImport', paths);
+    toast(`导入完成,新增 ${r.added} 首${r.unsupported ? `,${r.unsupported} 个暂不支持的文件` : ''}${r.folders ? `,监视文件夹 +${r.folders}` : ''}`);
   });
   // 歌单变更广播(Folia 增删歌单/歌曲后主窗侧边栏与视图同步)
   api.on('pl:changed', () => { reloadPlaylists(); });

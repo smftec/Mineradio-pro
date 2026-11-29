@@ -4,7 +4,7 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 const INVOKE_CHANNELS = new Set([
   'app:info',
   'lib:pickFolder', 'lib:pickFiles', 'lib:addFolder', 'lib:addFiles',
-  'lib:getAll', 'lib:getFolders', 'lib:removeFolder', 'lib:rescan', 'lib:reveal', 'lib:pickCover',
+  'lib:getAll', 'lib:getFolders', 'lib:dropImport', 'lib:removeFolder', 'lib:rescan', 'lib:reveal', 'lib:pickCover',
   'lyrics:get', 'player:getState',
   'pl:list', 'pl:create', 'pl:rename', 'pl:remove', 'pl:addTracks', 'pl:removeTrack', 'pl:reorder',
   'stats:record', 'stats:progress', 'stats:position', 'stats:all', 'stats:clearHistory', 'stats:reset',
