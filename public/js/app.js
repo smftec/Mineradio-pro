@@ -486,20 +486,26 @@ async function reloadPlaylists() {
 
 function renderNavPlaylists() {
   const box = $('nav-playlists');
+  // 外层不能用 <button>:HTML 禁止按钮嵌套,解析器会把内层 pl-del 提前弹出,
+  // 导致删除按钮游离(常显、hover 失效、点击死路)。用 div + role=button。
   box.innerHTML = state.playlists.map((p) => `
-    <button class="nav-item nav-playlist-item" data-plid="${p.id}">
+    <div class="nav-item nav-playlist-item" role="button" tabindex="0" data-plid="${p.id}">
       <svg viewBox="0 0 24 24" class="ico"><path d="M3 6h13M3 12h13M3 18h9"/><circle cx="19" cy="16" r="2.5"/><path d="M21.5 16V8l-4 1"/></svg>
       <span class="pl-name">${esc(p.name)}</span>
       <button class="pl-del" title="删除">✕</button>
-    </button>`).join('');
+    </div>`).join('');
   box.querySelectorAll('.nav-playlist-item').forEach((el) => {
-    el.addEventListener('click', (e) => {
+    const activate = (e) => {
       if (e.target.closest('.pl-del')) {
         const pl = state.playlists.find((p) => p.id === el.dataset.plid);
         if (pl) state.deletePlaylist(pl);
         return;
       }
       state.navigate('playlist', { id: el.dataset.plid });
+    };
+    el.addEventListener('click', activate);
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(e); }
     });
   });
 }
