@@ -4,6 +4,14 @@
 
 ## 更新日志
 
+### v3.16.0(自动更新真实管线 E2E + 文件监视器事件流验证)
+- **自动更新管线打包版端到端实测(首次)**:`--win dir` 打包(isPackaged=true)→ 本地 generic 源(mock latest.yml + 1MB 伪安装包,sha512/size 真实匹配)→ `update:check` → `available:99.0.0`(版本比对)→ `update:download` → `progress:100%`(electron-updater 完整校验哈希)→ `downloaded:99.0.0` → UI 状态机落位"更新已下载,准备就绪"。完整事件链 checking → available → progress → downloaded 全绿
+- **文件监视器事件流 E2E(首次)**:临时监视文件夹 + 合法生成 WAV → chokidar add(扫描索引,时长解析正确)→ change(重写文件 → mtime 触发重解析,duration 1s→2s)→ unlink(删除 → 主进程与渲染层同步移除),三事件全绿
+- 测试装置修复(均为 mock 侧,非应用缺陷):mock 更新源路由未剥离查询串(`?noCache=` 导致 404);`dir` 打包缺 `resources/app-update.yml`(真实 nsis 管线自动生成,下载阶段必需)——已按 generic provider 补齐
+- 新增测试资产:scripts/mock-update.cjs(本地更新源)/ scripts/gen-wav.cjs(合法 WAV 生成)/ scripts/q8.js(watcher 探针)
+- 验证后清理:测试自定义源已还原为空、临时监视文件夹与 mock 假包已删除
+- 回归:q1/q2 全过
+
 ### v3.15.0(系统级链路验证 + 自定义封面移除入口)
 - **系统级链路首次实测**:单实例锁(第二实例拿锁失败即退、第一实例存活)✓;配置损坏自愈(损坏 config.json → 默认值启动 + `.corrupt-<ts>` 留档,用户配置完整恢复)✓;ffmpeg/WE 检测 ✓
 - **补上真实 UX 缺口:自定义封面只能设置、无法移除** — 右键菜单新增「移除自定义封面」(专辑存在自定义封面时出现);主进程移除后重新解析该专辑全部曲目恢复内嵌封面,并广播 library:changed 全端同步;设置成功后镜像 `state.config.customCovers`(移除入口立即出现)
