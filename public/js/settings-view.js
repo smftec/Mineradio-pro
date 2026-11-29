@@ -1,6 +1,7 @@
 // 设置视图:外观 / 播放 / 音频 / 曲库 / 桌面歌词 / 软件更新 / 关于
 import { api, esc, toast, appInfo } from './api.js';
-import { SHADER_IDS } from './visual-modes.js';
+import { SHADER_IDS, setVisualParams } from './visual-modes.js';
+import { applyDprCap } from './webgl-engine.js';
 
 const EQ_FREQS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 const EQ_PRESETS = {
@@ -15,6 +16,11 @@ const EQ_PRESETS = {
 export function renderSettings(root, state) {
   const cfg = state.config;
   const folders = state.libraryFolders;
+  // 嵌套字段防御:旧版本/异常 config 缺键时模板直接 TypeError → 设置页整页白屏
+  cfg.eq ||= { enabled: false, preamp: 0, preset: 'flat', bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
+  cfg.desktopLyrics ||= { visible: false, locked: false, fontSize: 34, color: '#7df9ff' };
+  cfg.shortcuts ||= { mediaKeys: true };
+  cfg.update ||= { autoCheck: true, customUrl: '', skippedVersion: '', mirror: 'auto', preferredMirror: '' };
   root.innerHTML = `<div class="settings" style="position:relative">
     <aside class="settings-nav" id="settings-nav"></aside>
     <div class="settings-body">
@@ -136,7 +142,7 @@ export function renderSettings(root, state) {
         </select>
       </div>
       <div class="set-row"><label>字号</label>
-        <input type="range" class="slider" id="set-dl-size" min="18" max="64" step="2" value="${cfg.desktopLyrics.fontSize}">
+        <input type="range" class="slider" id="set-dl-size" min="16" max="72" step="2" value="${cfg.desktopLyrics.fontSize}">
         <span class="val" id="dl-size-val">${cfg.desktopLyrics.fontSize}px</span>
       </div>
     </div>
@@ -160,6 +166,20 @@ export function renderSettings(root, state) {
           <option value="90">90 分钟</option>
         </select>
         <span class="val" id="sleep-timer-status">到时后渐出暂停播放</span>
+      </div>
+      <div class="set-row shortcut-list"><label>键盘快捷键</label>
+        <div class="shortcut-grid">
+          <span>播放 / 暂停</span><span><kbd>空格</kbd></span>
+          <span>快退 / 快进 5 秒</span><span><kbd>←</kbd> / <kbd>→</kbd></span>
+          <span>音量 ±5%</span><span><kbd>Ctrl</kbd> + <kbd>↑</kbd>/<kbd>↓</kbd></span>
+          <span>上一首 / 下一首</span><span><kbd>P</kbd> / <kbd>N</kbd></span>
+          <span>静音</span><span><kbd>M</kbd></span>
+          <span>歌词视图</span><span><kbd>L</kbd></span>
+          <span>选择行并播放</span><span><kbd>↑</kbd> <kbd>↓</kbd> + <kbd>Enter</kbd></span>
+          <span>命令面板</span><span><kbd>Ctrl</kbd> + <kbd>K</kbd></span>
+          <span>聚焦搜索</span><span><kbd>Ctrl</kbd> + <kbd>F</kbd></span>
+          <span>逐层退出</span><span><kbd>Esc</kbd></span>
+        </div>
       </div>
     </div>
 
@@ -277,17 +297,19 @@ async function bindSettings(root, state) {
     api.invoke('config:set', { crossfade: v });
   });
 
-  // 音频输出设备
+  // 音频输出设备(持久化:此前 sinkId 只存内存,重启回系统默认)
   const sinkSel = root.querySelector('#set-sink');
   navigator.mediaDevices?.enumerateDevices().then((devs) => {
+    if (gen !== settingsBindGen) return; // await 窗口内设置页重渲染:旧 continuation 不得写新 DOM
     const outs = devs.filter((d) => d.kind === 'audiooutput');
     sinkSel.innerHTML = `<option value="default">系统默认</option>` +
       outs.map((d, i) => `<option value="${esc(d.deviceId)}">${esc(d.label || `输出设备 ${i + 1}`)}</option>`).join('');
-    sinkSel.value = state.sinkId || 'default';
+    sinkSel.value = state.sinkId || cfg.sinkId || 'default';
   });
   sinkSel.addEventListener('change', async (e) => {
     state.sinkId = e.target.value;
     await state.player.setSinkId(e.target.value);
+    api.invoke('config:set', { sinkId: e.target.value });
     toast('音频输出设备已切换');
   });
 
@@ -363,7 +385,10 @@ async function bindSettings(root, state) {
 
   // 开机自启
   const autorun = root.querySelector('#set-autorun');
-  api.invoke('app:getLoginItem').then((on) => { autorun.checked = !!on; });
+  api.invoke('app:getLoginItem').then((on) => {
+    if (gen !== settingsBindGen) return; // await 窗口代次守卫
+    autorun.checked = !!on;
+  });
   autorun.addEventListener('change', async (e) => {
     const ok = await api.invoke('app:setLoginItem', e.target.checked);
     if (e.target.checked && !ok) {
@@ -376,6 +401,9 @@ async function bindSettings(root, state) {
 
   // 可视化模式
   root.querySelector('#set-visual').addEventListener('change', (e) => {
+    // 同步回 state.config:歌词视图重开时读的是 window.__state.config.visualMode,
+    // 只写主进程会让"重开歌词视图生效"变成永不生效
+    cfg.visualMode = e.target.value;
     api.invoke('config:set', { visualMode: e.target.value });
     toast('可视化模式已保存,重新打开歌词视图生效');
   });
@@ -399,7 +427,10 @@ async function bindSettings(root, state) {
   const setWpStatus = (t, ok) => { wpStatus.innerHTML = `<div class="val" style="color:${ok ? '#4ade80' : 'var(--danger)'}">${esc(t)}</div>`; };
   root.querySelector('#btn-wallpaper-on').addEventListener('click', async () => {
     setWpStatus('正在挂载到桌面…', true);
-    const r = await api.invoke('wallpaper:mount', cfg.visualMode || 'nebula');
+    // 壁纸窗口只有 WebGL 着色器引擎:Canvas2D 模式(particles/ring/wave)必须映射到
+    // 着色器效果,否则壁纸窗口 engine.use() 静默失败 → 桌面壁纸纯黑
+    const wpMode = SHADER_IDS.includes(cfg.visualMode) ? cfg.visualMode : 'nebula';
+    const r = await api.invoke('wallpaper:mount', wpMode);
     setWpStatus(r.ok ? '✓ 已挂载 — 可视化壁纸运行中(播放联动)' : `✕ ${r.reason || '挂载失败'}`, r.ok);
   });
   root.querySelector('#btn-wallpaper-off').addEventListener('click', async () => {
@@ -407,10 +438,13 @@ async function bindSettings(root, state) {
     setWpStatus(r.ok ? '已卸载,桌面已恢复' : '卸载失败', r.ok);
   });
 
-  // 渲染档位
+  // 渲染档位:即时应用到全部已注册 WebGL 引擎(此前 config.render.dpr 无任何消费方,设置项无效)
   root.querySelector('#set-dpr').addEventListener('change', async (e) => {
+    cfg.render ||= { dpr: 'auto', antialias: true };
+    cfg.render.dpr = e.target.value;
+    applyDprCap(e.target.value);
     await api.invoke('config:set', { render: { dpr: e.target.value } });
-    toast('渲染分辨率已保存,重新打开歌词视图生效');
+    toast('渲染分辨率已保存并即时生效');
   });
 
   // 视觉预设系统
@@ -474,12 +508,16 @@ async function bindSettings(root, state) {
     refreshPresets();
     toast(`已导入「${r.preset.name || '预设'}」`);
   });
-  // 强度/速度滑块实时保存
+  // 强度/速度滑块实时保存 + 即时调制渲染(只写主进程的话,state.config.visualParams 停留旧值)
   root.querySelector('#set-vis-intensity').addEventListener('change', (e) => {
-    api.invoke('config:set', { visualParams: { ...cfg.visualParams, intensity: parseFloat(e.target.value) } });
+    cfg.visualParams = { ...(cfg.visualParams || {}), intensity: parseFloat(e.target.value) };
+    setVisualParams(cfg.visualParams);
+    api.invoke('config:set', { visualParams: cfg.visualParams });
   });
   root.querySelector('#set-vis-speed').addEventListener('change', (e) => {
-    api.invoke('config:set', { visualParams: { ...cfg.visualParams, speed: parseFloat(e.target.value) } });
+    cfg.visualParams = { ...(cfg.visualParams || {}), speed: parseFloat(e.target.value) };
+    setVisualParams(cfg.visualParams);
+    api.invoke('config:set', { visualParams: cfg.visualParams });
   });
 
   // Wallpaper Engine 联动
@@ -506,6 +544,7 @@ async function bindSettings(root, state) {
   const sleepSel = root.querySelector('#set-sleep-timer');
   const sleepStatus = root.querySelector('#sleep-timer-status');
   api.invoke('config:get').then((c) => {
+    if (gen !== settingsBindGen) return; // await 窗口代次守卫
     const m = c.sleepTimer?.minutes || 0;
     sleepSel.value = String(m);
     if (c.sleepTimer?.endsAt && c.sleepTimer.endsAt > Date.now()) {

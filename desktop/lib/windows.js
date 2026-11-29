@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { existsSync } from 'node:fs';
 import { getStore } from './store.js';
 import { setMainWindow } from './library.js';
+import { destroyWallpaperWindow } from './wallpaper.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -120,6 +121,8 @@ export async function createMainWindow() {
     for (const w of [windows.mini, windows.desktopLyrics]) {
       if (w && !w.isDestroyed()) w.destroy();
     }
+    // 壁纸窗口不在注册表里:不清掉它 window-all-closed 永不触发,进程无法退出
+    destroyWallpaperWindow();
   });
   windows.main = win;
   setMainWindow(win);
@@ -249,4 +252,5 @@ app.on('quit', () => {
   for (const w of Object.values(windows)) {
     if (w && !w.isDestroyed()) w.destroy();
   }
+  destroyWallpaperWindow();
 });

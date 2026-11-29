@@ -10,12 +10,21 @@ function fmt(sec) {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+let lastTrackSig = null;
+
 function render(st) {
   latest = st;
-  $('m-title').textContent = st.title || '未在播放';
-  $('m-artist').textContent = st.artist || '—';
-  $('m-cover').src = st.thumb ? `mpro://media/?path=${encodeURIComponent(st.thumb)}` : (st.cover ? `mpro://media/?path=${encodeURIComponent(st.cover)}` : './assets/default-cover.png');
-  $('m-cover').onerror = () => { $('m-cover').src = './assets/default-cover.png'; };
+  // 按签名 diff:主窗音量拖动期间 state 事件 ~60 条/秒,此前每条都无条件重赋封面
+  // src(同 URL 赋值也走加载算法,有解码开销与闪烁风险)并全量重写文本
+  const sig = `${st.trackId}|${st.title}|${st.artist}|${st.thumb || st.cover || ''}`;
+  if (sig !== lastTrackSig) {
+    lastTrackSig = sig;
+    $('m-title').textContent = st.title || '未在播放';
+    $('m-artist').textContent = st.artist || '—';
+    const cover = $('m-cover');
+    cover.src = st.thumb ? `mpro://media/?path=${encodeURIComponent(st.thumb)}` : (st.cover ? `mpro://media/?path=${encodeURIComponent(st.cover)}` : './assets/default-cover.png');
+    cover.onerror = () => { cover.src = './assets/default-cover.png'; };
+  }
   $('m-i-play').classList.toggle('hidden', st.playing);
   $('m-i-pause').classList.toggle('hidden', !st.playing);
   document.body.classList.toggle('paused', !st.playing);
@@ -48,12 +57,19 @@ $('m-cover').addEventListener('dblclick', () => api.send('mini:expand'));
 api.on('mini:collapsed', (on) => {
   document.getElementById('mini').classList.toggle('collapsed', !!on);
 });
-$('m-progress').addEventListener('click', (e) => {
+// 进度条:点击 + 拖拽(与主窗一致;此前只支持点击)
+const prog = $('m-progress');
+let progDrag = false;
+const seekFromEvent = (e) => {
   if (!latest?.duration) return;
-  const rect = e.currentTarget.getBoundingClientRect();
-  const t = ((e.clientX - rect.left) / rect.width) * latest.duration;
+  const rect = prog.getBoundingClientRect();
+  const t = Math.max(0, Math.min(latest.duration, ((e.clientX - rect.left) / rect.width) * latest.duration));
   api.send('player:command', 'seek', t);
-});
+};
+prog.addEventListener('mousedown', (e) => { progDrag = true; seekFromEvent(e); });
+window.addEventListener('mousemove', (e) => { if (progDrag) seekFromEvent(e); });
+window.addEventListener('mouseup', () => { progDrag = false; });
+prog.addEventListener('click', seekFromEvent);
 
 // 置顶切换
 let onTop = true;

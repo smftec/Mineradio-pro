@@ -36,9 +36,12 @@ export function startExport(lv) {
   let raf = 0;
   const startedAt = performance.now();
   const track = player.current;
+  const EMPTY_SPEC = new Uint8Array(256); // spec 为 null 时的复用空缓冲(此前每帧分配)
+  // 主题色 250ms 缓存(与 visual-modes accentColors 同款;60fps getComputedStyle 是逐帧强制样式解析)
+  let accentCache = { at: 0, ca: '124,92,255', cb: '53,224,255' };
 
   const drawFrame = () => {
-    const spec = player.getSpectrum() || new Uint8Array(256);
+    const spec = player.getSpectrum() || EMPTY_SPEC;
     // 背景
     const bg = c2d.createLinearGradient(0, 0, W, H);
     bg.addColorStop(0, '#141225');
@@ -48,9 +51,16 @@ export function startExport(lv) {
     // 频谱柱(底部)
     const bars = 72;
     const bw = W / bars;
-    const cs = getComputedStyle(document.documentElement);
-    const ca = (cs.getPropertyValue('--accent-rgb') || '124,92,255').trim();
-    const cb = (cs.getPropertyValue('--accent2-rgb') || '53,224,255').trim();
+    const now = performance.now();
+    if (now - accentCache.at > 250) {
+      const cs = getComputedStyle(document.documentElement);
+      accentCache = {
+        at: now,
+        ca: (cs.getPropertyValue('--accent-rgb') || '124,92,255').trim(),
+        cb: (cs.getPropertyValue('--accent2-rgb') || '53,224,255').trim(),
+      };
+    }
+    const ca = accentCache.ca, cb = accentCache.cb;
     for (let i = 0; i < bars; i++) {
       const idx = Math.floor(Math.pow(i / bars, 1.5) * spec.length * 0.7);
       const v = Math.pow(spec[idx] / 255, 1.15);
@@ -125,13 +135,11 @@ export function startExport(lv) {
     raf = requestAnimationFrame(drawFrame);
   };
 
-  // 导出按钮(歌词视图工具栏)复位:rec.onstop/onerror 直接执行,不再依赖 60s 定时
+  // 导出按钮(歌词视图工具栏)复位:按钮点击行为统一由歌词视图的单入口 onclick 管理
+  // (按 __exportActive 分流启动/停止),本模块只切换文案,不再叠加 onclick 造成双触发
   const restoreBtn = () => {
     const btn = document.getElementById('lv-export');
-    if (btn && btn.isConnected) {
-      btn.textContent = '▣ 导出视频';
-      btn.onclick = () => window.__exportVideo?.(lv);
-    }
+    if (btn && btn.isConnected) btn.textContent = '▣ 导出视频';
   };
 
   const stop = (auto) => {
@@ -143,9 +151,9 @@ export function startExport(lv) {
 
   exporting = true;
   window.__exportActive = true; // 歌词视图关闭时据此先停止导出,避免停止按钮随视图销毁
-  // 按钮进入"停止导出"态(恢复由 restoreBtn 在 onstop/onerror 中执行)
+  // 按钮进入"停止导出"态(点击行为由歌词视图单入口按 __exportActive 分流)
   const startBtn = document.getElementById('lv-export');
-  if (startBtn) { startBtn.textContent = '■ 停止导出'; startBtn.onclick = () => window.__stopExport?.(); }
+  if (startBtn) startBtn.textContent = '■ 停止导出';
 
   // 曲目结束/切歌/队列自然结束自动停止
   let unregTrack = null;

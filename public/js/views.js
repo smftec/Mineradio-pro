@@ -33,9 +33,40 @@ function trackRow(t, i, playingId) {
 }
 
 export const PAGE_SIZE = 120; // 大曲库增量渲染:初始/每次追加 120 行(参考原版窗口化策略)
+const GRID_PAGE = 60;         // 网格(艺术家/专辑/流派/年代/唱片墙)每页卡片数
 
-// 增量列表上下文(滚动接近底部时追加下一页)
-const listCtx = { tracks: [], playingId: '', playlistId: null, state: null, offset: 0 };
+// ---------- 排序(带引用缓存:搜索每个键入字符不再重排全量数组) ----------
+// 缓存按数组引用判定:setTracks/library:updated 换数组或改元素时由 invalidateSortCache() 失效
+let _sortCache = { ref: null, key: null, out: null };
+const CMP_DEFAULT = (a, b) =>
+  (a.albumArtist || a.artist).localeCompare(b.albumArtist || b.artist, 'zh') ||
+  (a.album || '').localeCompare(b.album || '', 'zh') ||
+  (a.trackNo || 0) - (b.trackNo || 0);
+
+function sortWithCache(tracks, key, cmp) {
+  if (_sortCache.ref === tracks && _sortCache.key === key) return _sortCache.out;
+  const out = [...tracks].sort(cmp);
+  _sortCache = { ref: tracks, key, out };
+  return out;
+}
+
+export function sortDefault(tracks) {
+  return sortWithCache(tracks, 'default', CMP_DEFAULT);
+}
+
+// 曲库排序切换(C44):default=艺术家→专辑→曲目号
+export function sortTracks(tracks, sortBy) {
+  switch (sortBy) {
+    case 'title': return sortWithCache(tracks, 'title', (a, b) => (a.title || '').localeCompare(b.title || '', 'zh'));
+    case 'duration': return sortWithCache(tracks, 'duration', (a, b) => (b.duration || 0) - (a.duration || 0));
+    case 'added': return sortWithCache(tracks, 'added', (a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+    default: return sortDefault(tracks);
+  }
+}
+
+export function invalidateSortCache() {
+  _sortCache = { ref: null, key: null, out: null };
+}
 
 export function trackTable(tracks, playingId) {
   if (!tracks.length) return '';
@@ -47,47 +78,200 @@ export function trackTable(tracks, playingId) {
   </tbody></table>${more}`;
 }
 
-// 增量列表注册:渲染后调用;滚动近底部自动追加下一页并逐行绑定
-// 无论本次是否走增量路径,都先摘除上一个监听:换到非增量视图(设置/首页/队列等)时旧监听不得滞留在持久的 #content 上
+// ---------- 事件委托 ----------
+// 表格行/卡片的监听全部委托到持久的 #view-root(此前逐行绑 5-6 个监听器,
+// 5000 曲滚动加载完 ≈ 2.5 万个监听器)。行上下文由 bindTable 注册。
+const tableCtx = { state: null, tracks: [], playlistId: null };
+let delegated = false;
+
+function ensureDelegation() {
+  if (delegated) return;
+  delegated = true;
+  const root = document.getElementById('view-root');
+
+  root.addEventListener('click', (e) => {
+    const st = tableCtx.state;
+    if (!st) return;
+    // 组卡播放按钮(网格卡片 / 艺术家详情专辑分区:动态插入的行同样被委托覆盖)
+    const playBtn = e.target.closest('.card-play');
+    if (playBtn) {
+      const holder = playBtn.closest('[data-nav]');
+      if (holder) {
+        const { nav, value } = holder.dataset;
+        const kind = nav === 'artists' ? 'artist' : nav === 'albums' ? 'album' : nav === 'genres' ? 'genre' : 'year';
+        const tracks = st.tracks.filter((t) => {
+          if (kind === 'artist') return (t.albumArtist || t.artist || '未知艺术家') === value;
+          if (kind === 'album') return (t.album || '未知专辑') === value;
+          if (kind === 'genre') return genreKey(t) === value;
+          return (t.year ? String(t.year) : '未知年代') === value;
+        });
+        if (tracks.length) st.playAll(sortDefault(tracks));
+        return;
+      }
+    }
+    // 组卡导航
+    const card = e.target.closest('[data-nav]');
+    if (card) { st.navigate(card.dataset.nav, { value: card.dataset.value }); return; }
+    // 唱片墙卡 / 首页磁贴
+    const wallCard = e.target.closest('.wall-card[data-album]');
+    if (wallCard) { st.navigate('albums', { value: wallCard.dataset.album }); return; }
+    const tile = e.target.closest('.home-tile[data-album]');
+    if (tile) { st.navigate('albums', { value: tile.dataset.album }); return; }
+    // 表格行
+    const tr = e.target.closest('tr[data-id]');
+    if (!tr) return;
+    const id = tr.dataset.id;
+    // 队列表:行点击 = 播放该索引;✕ = 移出(走队列语义,不是替换队列的 playFromList)
+    if (st.view === 'queue') {
+      const rmBtn = e.target.closest('.q-rm');
+      if (rmBtn) {
+        st.player?.removeAt(+rmBtn.dataset.i);
+        return;
+      }
+      if (!e.target.closest('.t-actions')) {
+        const qIdx = st.player?.queue.findIndex((t) => t.id === id) ?? -1;
+        if (qIdx >= 0) st.player.playTrackAt(qIdx);
+      }
+      return;
+    }
+    if (e.target.closest('.act-queue')) {
+      const t = tableCtx.tracks.find((x) => x.id === id);
+      if (t) st.enqueue(t);
+      return;
+    }
+    if (e.target.closest('.act-menu')) {
+      const t = tableCtx.tracks.find((x) => x.id === id);
+      if (t) st.showTrackMenu(e, t, tableCtx.playlistId);
+      return;
+    }
+    if (e.target.closest('.t-actions')) return;
+    const artistCell = e.target.closest('.t-artist');
+    if (artistCell) { st.navigate('artists', { value: artistCell.dataset.artist }); return; }
+    const albumCell = e.target.closest('.t-album');
+    if (albumCell) { st.navigate('albums', { value: albumCell.dataset.album }); return; }
+    const idx = tableCtx.tracks.findIndex((t) => t.id === id);
+    if (idx >= 0) st.playFromList(tableCtx.tracks, idx);
+  });
+
+  root.addEventListener('contextmenu', (e) => {
+    const tr = e.target.closest('tr[data-id]');
+    if (!tr || !tableCtx.state) return;
+    if (e.target.closest('.t-actions')) return;
+    e.preventDefault();
+    const st = tableCtx.state;
+    if (st.view === 'queue') {
+      const t = st.player?.queue.find((x) => x.id === tr.dataset.id);
+      if (t) st.showQueueMenu?.(e, t);
+      return;
+    }
+    const t = tableCtx.tracks.find((x) => x.id === tr.dataset.id);
+    if (t) st.showTrackMenu(e, t, tableCtx.playlistId);
+  });
+}
+
+// 行上下文注册:每个表格视图渲染后调用(签名保持不变,调用点零改动)
+export function bindTable(root, state, tracks, playlistId = null) {
+  ensureDelegation();
+  tableCtx.state = state;
+  tableCtx.tracks = tracks;
+  tableCtx.playlistId = playlistId;
+}
+
+// ---------- 增量列表(行模板可注入:曲库表与队列表共用同一滚动追加机制) ----------
 let activeIncScroll = null;
-export function setupIncrementalList(root, state, tracks, playlistId = null) {
+
+function detachIncScroll() {
+  if (activeIncScroll) {
+    document.getElementById('content').removeEventListener('scroll', activeIncScroll);
+    activeIncScroll = null;
+  }
+}
+
+const listCtx = { tracks: [], playlistId: null, state: null, offset: 0, tbody: null, sentinel: null, rowHtml: null };
+
+function attachIncScroll() {
   const content = document.getElementById('content');
-  if (activeIncScroll) { content.removeEventListener('scroll', activeIncScroll); activeIncScroll = null; }
-  if (tracks.length <= PAGE_SIZE) return;
-  Object.assign(listCtx, { tracks, playingId: state.playingId, playlistId, state, offset: PAGE_SIZE });
-  const tbody = root.querySelector('.track-body');
-  const sentinel = root.querySelector('#list-more');
-  if (!tbody || !sentinel) return;
-  const onScroll = () => {
+  const handler = () => {
+    if (!listCtx.tbody || !listCtx.tbody.isConnected) { detachIncScroll(); return; }
     if (listCtx.offset >= listCtx.tracks.length) {
-      content.removeEventListener('scroll', onScroll);
-      if (activeIncScroll === onScroll) activeIncScroll = null;
-      sentinel.remove();
+      detachIncScroll();
+      listCtx.sentinel?.remove();
       return;
     }
     if (content.scrollTop + content.clientHeight < content.scrollHeight - 500) return;
-    appendBatch(tbody, sentinel);
+    appendBatch();
   };
-  content.addEventListener('scroll', onScroll);
-  activeIncScroll = onScroll;
+  content.addEventListener('scroll', handler);
+  activeIncScroll = handler;
 }
 
-function appendBatch(tbody, sentinel) {
+function appendBatch() {
   const start = listCtx.offset;
   const batch = listCtx.tracks.slice(start, start + PAGE_SIZE);
-  const frag = document.createElement('tbody');
-  frag.innerHTML = batch.map((t, i) => trackRow(t, start + i, listCtx.playingId)).join('');
-  // 追加行与首屏行同权:逐行绑定点击/右键/艺术家·专辑跳转 + 队列/菜单按钮
-  for (const tr of frag.children) {
-    bindTableRow(tr, listCtx.state, listCtx.tracks, listCtx.playlistId);
-    bindRowActions(tr, listCtx.state, listCtx.tracks, listCtx.playlistId);
-  }
+  const tpl = document.createElement('template');
+  tpl.innerHTML = listCtx.rowHtml(start, batch.length);
   // 单次批量插入:120 次逐行 append 会逐次失效布局(实测一批 ~62ms,大库滚动有可感掉帧)
-  const insert = document.createDocumentFragment();
-  while (frag.firstChild) insert.appendChild(frag.firstChild);
-  tbody.appendChild(insert);
-  listCtx.offset += PAGE_SIZE;
-  if (listCtx.offset >= listCtx.tracks.length) sentinel.remove();
+  listCtx.tbody.appendChild(tpl.content);
+  listCtx.offset = start + batch.length;
+  if (listCtx.offset >= listCtx.tracks.length) {
+    listCtx.sentinel?.remove();
+    detachIncScroll();
+  }
+}
+
+// 增量列表注册:渲染后调用;滚动近底部自动追加下一页(行点击走事件委托,无需逐行绑定)
+// 无论本次是否走增量路径,都先摘除上一个监听:换到非增量视图(设置/首页等)时旧监听不得滞留在持久的 #content 上
+export function setupIncrementalList(root, state, tracks, playlistId = null) {
+  detachIncScroll();
+  if (tracks.length <= PAGE_SIZE) return;
+  const tbody = root.querySelector('.track-body');
+  const sentinel = root.querySelector('#list-more');
+  if (!tbody || !sentinel) return;
+  Object.assign(listCtx, {
+    tracks, playlistId, state, offset: PAGE_SIZE, tbody, sentinel,
+    rowHtml: (start, count) => listCtx.tracks.slice(start, start + count)
+      .map((t, i) => trackRow(t, start + i, listCtx.state?.playingId)).join(''),
+  });
+  attachIncScroll();
+}
+
+// 队列等自定义行模板的增量注册(行 HTML 由调用方按 (start, count) 提供)
+export function registerIncrementalRows(root, tracks, rowHtml) {
+  detachIncScroll();
+  if (tracks.length <= PAGE_SIZE) return;
+  const tbody = root.querySelector('.track-body');
+  const sentinel = root.querySelector('#list-more');
+  if (!tbody || !sentinel) return;
+  Object.assign(listCtx, { tracks, playlistId: null, state: null, offset: PAGE_SIZE, tbody, sentinel, rowHtml });
+  attachIncScroll();
+}
+
+// ---------- 网格增量(艺术家/专辑/流派/年代分组卡与唱片墙:此前一次性渲染全部卡片) ----------
+function setupIncrementalGrid(root, items, cardHtml, gridSel) {
+  detachIncScroll();
+  if (items.length <= GRID_PAGE) return;
+  const grid = root.querySelector(gridSel);
+  if (!grid) return;
+  const sentinel = document.createElement('div');
+  sentinel.id = 'grid-more';
+  sentinel.className = 'val';
+  sentinel.style.cssText = 'text-align:center;padding:12px;color:var(--faint)';
+  sentinel.textContent = '滚动加载更多…';
+  grid.after(sentinel);
+  let offset = GRID_PAGE;
+  const content = document.getElementById('content');
+  const handler = () => {
+    if (!grid.isConnected) { detachIncScroll(); sentinel.remove(); return; }
+    if (offset >= items.length) { detachIncScroll(); sentinel.remove(); return; }
+    if (content.scrollTop + content.clientHeight < content.scrollHeight - 500) return;
+    const tpl = document.createElement('template');
+    tpl.innerHTML = items.slice(offset, offset + GRID_PAGE).map(cardHtml).join('');
+    grid.appendChild(tpl.content);
+    offset += GRID_PAGE;
+    if (offset >= items.length) { detachIncScroll(); sentinel.remove(); }
+  };
+  content.addEventListener('scroll', handler);
+  activeIncScroll = handler;
 }
 
 // 占位首字符:跳过书名号/引号/括号等前导标点,取首个字母/汉字
@@ -139,9 +323,18 @@ function head(title, count, actions = '') {
 
 export const ACTIONS_PLAY_ALL = `<button class="btn primary" id="btn-play-all"><svg viewBox="0 0 24 24" class="ico"><path d="M7 4.5v15l13-7.5z" fill="currentColor" stroke="none"/></svg>播放全部</button>`;
 
+const SORT_OPTIONS = [
+  ['default', '默认排序'],
+  ['title', '按标题'],
+  ['duration', '按时长'],
+  ['added', '按添加时间'],
+];
+
 function viewLibrary(root, state, filterTracks, title) {
   const filtering = state.filteredTracks !== null && state.filteredTracks !== undefined;
-  const tracks = filterTracks || sortDefault(state.filteredTracks || state.tracks);
+  const sortBy = state.config.sortBy || 'default';
+  // 排序切换仅对"全部歌曲"主列表生效;搜索结果保持同排序
+  const tracks = filterTracks || sortTracks(state.filteredTracks || state.tracks, sortBy);
   if (!state.tracks.length) return renderEmptyLibrary(root, state);
   // 搜索无结果:给出明确提示与清除入口(而非空白列表)
   if (filtering && !tracks.length) {
@@ -154,17 +347,18 @@ function viewLibrary(root, state, filterTracks, title) {
     root.querySelector('#empty-clear-search')?.addEventListener('click', () => state.clearSearch());
     return;
   }
-  root.innerHTML = head(title, `${tracks.length} 首`, ACTIONS_PLAY_ALL) + trackTable(tracks, state.playingId);
+  const sortSel = filtering ? '' : `<select id="lib-sort" class="sort-select" title="排序方式">${
+    SORT_OPTIONS.map(([v, n]) => `<option value="${v}" ${sortBy === v ? 'selected' : ''}>${n}</option>`).join('')
+  }</select>`;
+  root.innerHTML = head(title, `${tracks.length} 首`, ACTIONS_PLAY_ALL + sortSel) + trackTable(tracks, state.playingId);
   bindTable(root, state, tracks);
   setupIncrementalList(root, state, tracks);
   root.querySelector('#btn-play-all')?.addEventListener('click', () => state.playAll(tracks));
-}
-
-function sortDefault(tracks) {
-  return [...tracks].sort((a, b) =>
-    (a.albumArtist || a.artist).localeCompare(b.albumArtist || b.artist, 'zh') ||
-    (a.album || '').localeCompare(b.album || '', 'zh') ||
-    (a.trackNo || 0) - (b.trackNo || 0));
+  root.querySelector('#lib-sort')?.addEventListener('change', (e) => {
+    state.config.sortBy = e.target.value;
+    api.invoke('config:set', { sortBy: e.target.value });
+    state.render();
+  });
 }
 
 function renderEmptyLibrary(root, state) {
@@ -201,16 +395,19 @@ function viewGroups(root, state, kind, title) {
   }
   const keys = [...groups.keys()].sort((a, b) => a.localeCompare(b, 'zh'));
   if (!keys.length) return renderEmptyLibrary(root, state);
+  bindTable(root, state, []); // 卡片点击走事件委托,注册空表上下文即可
+  const navView = kind === 'artist' ? 'artists' : kind === 'album' ? 'albums' : kind === 'genre' ? 'genres' : 'years';
+  const cardHtml = (k) => {
+    const list = groups.get(k);
+    const sub = kind === 'album'
+      ? (list[0].albumArtist || list[0].artist || '') + (list[0].year ? ` · ${list[0].year}` : '')
+      : `${list.length} 首`;
+    return groupCard(k, sub, sortDefault(list), navView);
+  };
   root.innerHTML = head(title, `${keys.length} 组`) +
-    `<div class="grid">${keys.map((k) => {
-      const list = groups.get(k);
-      const sub = kind === 'album'
-        ? (list[0].albumArtist || list[0].artist || '') + (list[0].year ? ` · ${list[0].year}` : '')
-        : `${list.length} 首`;
-      const navView = kind === 'artist' ? 'artists' : kind === 'album' ? 'albums' : kind === 'genre' ? 'genres' : 'years';
-      return groupCard(k, sub, sortDefault(list), navView);
-    }).join('')}</div>`;
-  bindCards(root, state);
+    `<div class="grid">${keys.slice(0, GRID_PAGE).map(cardHtml).join('')}</div>`;
+  // 大库分组卡增量渲染:2000 专辑不再一次性建 2000 卡(点击已委托,追加无需绑定)
+  setupIncrementalGrid(root, keys, cardHtml, '.grid');
 }
 
 function viewGroupDetail(root, state, kind, value) {
@@ -282,17 +479,7 @@ function viewGroupDetail(root, state, kind, value) {
   root.querySelector('#btn-shuffle-all')?.addEventListener('click', () => {
     if (sorted.length) state.playFromList(sorted, Math.floor(Math.random() * sorted.length));
   });
-  // 艺术家页专辑卡导航 + 播放(bindCards 的通用绑定无法覆盖动态插入,此处单独绑)
-  root.querySelectorAll('.dh-albums-head + .grid .card[data-nav]').forEach((el) => {
-    el.addEventListener('click', (e) => {
-      if (e.target.closest('.card-play')) {
-        const albumTracks = sortDefault(sorted.filter((x) => (x.album || '未知专辑') === el.dataset.value));
-        if (albumTracks.length) state.playAll(albumTracks);
-        return;
-      }
-      state.navigate(el.dataset.nav, { value: el.dataset.value });
-    });
-  });
+  // 艺术家页专辑卡导航 + 播放:走 #view-root 事件委托(card-play/[data-nav]),动态插入同样覆盖
 }
 
 function viewRecentAdded(root, state) {
@@ -412,24 +599,25 @@ export function renderRecordWall(root, state) {
     root.innerHTML = `<div class="empty"><img class="empty-art small" src="./assets/empty-music.png" alt="" draggable="false"><div class="empty-title">唱片墙是空的</div><div class="empty-sub">导入音乐后,专辑封面将以 3D 墙面呈现</div></div>`;
     return;
   }
+  bindTable(root, state, []); // 卡点击走事件委托
+  const cardHtml = (t) => {
+    // 卡片展示位用 96px 缩略:全尺寸内嵌封面(常见 1000×1000)逐张解码是首帧卡顿主因
+    const cover = thumbUrl(t) || './assets/default-cover.png';
+    return `<div class="wall-card" data-album="${esc(t.album)}" title="${esc(t.album)}">
+      <img src="${cover}" loading="lazy" alt="" draggable="false">
+      <div class="wall-sub">${esc(t.artist)}</div>
+      <div class="wall-label">${esc(t.album)}</div>
+    </div>`;
+  };
   root.innerHTML = `<div class="view-head"><h1>唱片墙</h1><span class="count">${albums.length} 张专辑</span>
     <div class="view-actions"><button class="btn primary" id="wall-play-all">随机播放</button></div></div>
     <div class="wall-stage"><div class="wall-grid">
-      ${albums.map((t) => {
-        const cover = coverUrl(t) || './assets/default-cover.png';
-        return `<div class="wall-card" data-album="${esc(t.album)}" title="${esc(t.album)}">
-          <img src="${cover}" loading="lazy" alt="" draggable="false">
-          <div class="wall-sub">${esc(t.artist)}</div>
-          <div class="wall-label">${esc(t.album)}</div>
-        </div>`;
-      }).join('')}
+      ${albums.slice(0, GRID_PAGE).map(cardHtml).join('')}
     </div></div>`;
   root.querySelector('#wall-play-all')?.addEventListener('click', () => {
     if (albums.length) state.playFromList(albums, Math.floor(Math.random() * albums.length));
   });
-  root.querySelectorAll('.wall-card').forEach((card) => {
-    card.addEventListener('click', () => state.navigate('albums', { value: card.dataset.album }));
-  });
+  setupIncrementalGrid(root, albums, cardHtml, '.wall-grid');
 }
 
 // ---------- 绑定 ----------
@@ -442,66 +630,7 @@ function bindBack(root, state) {
 }
 
 function bindCards(root, state) {
-  root.querySelectorAll('[data-nav]').forEach((el) => {
-    el.addEventListener('click', (e) => {
-      if (e.target.closest('.card-play')) return;
-      state.navigate(el.dataset.nav, { value: el.dataset.value });
-    });
-  });
-  root.querySelectorAll('.card-play').forEach((el) => {
-    el.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const holder = el.closest('[data-nav]');
-      const { nav, value } = holder.dataset;
-      const kind = nav === 'artists' ? 'artist' : nav === 'albums' ? 'album' : nav === 'genres' ? 'genre' : 'year';
-      const tracks = state.tracks.filter((t) => {
-        if (kind === 'artist') return (t.albumArtist || t.artist || '未知艺术家') === value;
-        if (kind === 'album') return (t.album || '未知专辑') === value;
-        if (kind === 'genre') return genreKey(t) === value;
-        return (t.year ? String(t.year) : '未知年代') === value;
-      });
-      state.playAll(sortDefault(tracks));
-    });
-  });
-}
-
-export function bindTable(root, state, tracks, playlistId = null) {
-  root.querySelectorAll('tr[data-id]').forEach((tr) => {
-    bindTableRow(tr, state, tracks, playlistId);
-    bindRowActions(tr, state, tracks, playlistId);
-  });
-}
-
-// 行内按钮绑定(队列/菜单;首屏行与增量追加行共用)
-function bindRowActions(tr, state, tracks, playlistId) {
-  const q = tr.querySelector('.act-queue');
-  if (q) q.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const t = tracks.find((x) => x.id === q.dataset.id);
-    if (t) state.enqueue(t);
-  });
-  const m = tr.querySelector('.act-menu');
-  if (m) m.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const t = tracks.find((x) => x.id === m.dataset.id);
-    if (t) state.showTrackMenu(e, t, playlistId);
-  });
-}
-
-// 单行绑定(增量追加行复用;队列/收藏等视图需要 playFromList 上下文)
-export function bindTableRow(tr, state, tracks, playlistId = null) {
-  const id = tr.dataset.id;
-  tr.addEventListener('click', (e) => {
-    if (e.target.closest('.t-actions') || e.target.closest('.t-artist') || e.target.closest('.t-album')) return;
-    const idx = tracks.findIndex((t) => t.id === id);
-    if (idx >= 0) state.playFromList(tracks, idx);
-  });
-  tr.addEventListener('contextmenu', (e) => {
-    e.preventDefault();
-    state.showTrackMenu(e, tracks.find((t) => t.id === id), playlistId);
-  });
-  tr.querySelector('.t-artist')?.addEventListener('click', () => state.navigate('artists', { value: tr.querySelector('.t-artist').dataset.artist }));
-  tr.querySelector('.t-album')?.addEventListener('click', () => state.navigate('albums', { value: tr.querySelector('.t-album').dataset.album }));
+  // 已由 #view-root 事件委托接管([data-nav]/.card-play/.wall-card/.home-tile):保留空实现兼容旧调用
 }
 
 // 封面加载失败 → 按名称着色的占位卡(error 事件不冒泡,捕获阶段统一委托)
@@ -521,10 +650,17 @@ export function renderHome(root, state) {
   const cur = player.current;
   const playing = player.playing;
   const cover = cur ? coverUrl(cur) || './assets/default-cover.png' : './assets/default-cover.png';
-  const albumTiles = [...state.tracks]
-    .sort((a, b) => b.addedAt - a.addedAt)
-    .filter((t, i, arr) => arr.findIndex((x) => x.album === t.album) === i)
-    .slice(0, 4);
+  // 单趟 Set 去重(此前 filter 内嵌 findIndex:5000 曲 ≈ 1250 万次比较,每次回首页都执行)
+  const albumTiles = [];
+  const seenAlbums = new Set();
+  for (const t of [...state.tracks].sort((a, b) => b.addedAt - a.addedAt)) {
+    const key = t.album || '未知专辑';
+    if (seenAlbums.has(key)) continue;
+    seenAlbums.add(key);
+    albumTiles.push(t);
+    if (albumTiles.length >= 4) break;
+  }
+  bindTable(root, state, []); // 首页磁贴点击走事件委托
 
   root.innerHTML = `
     <div class="home-hero">
@@ -542,7 +678,7 @@ export function renderHome(root, state) {
             ${playing ? '暂停' : '继续播放'}
           </button>
           <button class="home-quick" id="hm-random">
-            <svg viewBox="0 0 24 24" class="ico"><path d="M16 3h5v5M21 3l-7.5 7.5M8 21H3v-5M3 21l7.5-7.5M16 21h5v-5M21 21l-6-6M3 3l6 6"/></svg>
+            <svg viewBox="0 0 24 24" class="ico"><path d="M16 3h5v5M21 3l-7.5 7.5M8 21H3v-5M3 21l-7.5-7.5M16 21h5v-5M21 21l-6-6M3 3l6 6"/></svg>
             随机一首
           </button>
           <button class="home-quick" id="hm-recent">
@@ -558,6 +694,12 @@ export function renderHome(root, state) {
             命令面板 Ctrl+K
           </button>
         </div>
+        ${state.tracks.length ? '' : `
+        <div class="home-empty-actions">
+          <button class="btn primary" id="hm-add-folder">导入文件夹</button>
+          <button class="btn" id="hm-add-files">导入文件</button>
+          <span style="color:var(--faint);font-size:12.5px">也可以直接把文件/文件夹拖进窗口</span>
+        </div>`}
         <div class="home-visual ${playing ? "" : "drift"}">
           <img class="home-disc ${playing ? 'spinning' : ''}" id="hm-disc" src="${cover}" onerror="this.src='./assets/default-cover.png'" draggable="false">
           <div class="home-eq ${playing ? 'live' : ''}" aria-hidden="true">
@@ -572,7 +714,8 @@ export function renderHome(root, state) {
       <button class="link" id="hm-more">查看全部 →</button></div>
     <div class="home-mosaic">
       ${albumTiles.map((t, i) => {
-        const cover2 = coverUrl(t) || './assets/default-cover.png';
+        // 磁贴展示位用 96px 缩略(原全尺寸封面逐张解码集中在这几帧)
+        const cover2 = thumbUrl(t) || './assets/default-cover.png';
         const big = i < 2;
         return `<div class="home-tile float" data-album="${esc(t.album)}">
           <img src="${cover2}" loading="lazy" alt="" draggable="false">
@@ -594,8 +737,8 @@ export function renderHome(root, state) {
   });
   root.querySelector('#hm-cmdk')?.addEventListener('click', () => window.__openCmdK?.());
   root.querySelector('#hm-more')?.addEventListener('click', () => state.navigate('albums'));
-  root.querySelectorAll('.home-tile').forEach((tile) => {
-    tile.addEventListener('click', () => state.navigate('albums', { value: tile.dataset.album }));
-  });
+  // 空曲库导入引导(首页是启动落地页,空库时原本只有静默无效的快捷按钮)
+  root.querySelector('#hm-add-folder')?.addEventListener('click', () => state.addFolderFlow());
+  root.querySelector('#hm-add-files')?.addEventListener('click', () => state.addFilesFlow());
 }
 

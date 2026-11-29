@@ -40,9 +40,13 @@ function saveCover(picture, trackPath) {
 }
 
 // 惰性补齐:为已有封面但缺缩略的曲目生成缩略(启动后台执行一次)
-export function ensureThumbs(tracks) {
+// 分批让出事件循环:单张解码+缩放+写盘 2-5ms,大曲库全同步循环会冻结主线程 10-25 秒
+// (期间所有窗口事件/IPC 全部卡死)。async 版本,调用点需 await。
+const THUMB_YIELD = 32;
+export async function ensureThumbs(tracks) {
   if (!coverDir) return 0;
   let done = 0;
+  let sinceYield = 0;
   for (const t of tracks) {
     if (!t.cover || t.thumb) continue;
     const base = t.cover.replace(/[\\/][^\\/]+$/, '');
@@ -58,6 +62,10 @@ export function ensureThumbs(tracks) {
         done++;
       }
     } catch { /* ignore */ }
+    if (++sinceYield >= THUMB_YIELD) {
+      sinceYield = 0;
+      await new Promise((r) => setImmediate(r));
+    }
   }
   return done;
 }

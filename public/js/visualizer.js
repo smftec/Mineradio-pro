@@ -24,12 +24,19 @@ function roundRect(c, x, y, w, h, r) {
   c.fill();
 }
 
-function frame() {
+let lastIdleFrame = 0;
+
+function frame(now) {
   // 无注册画布时停帧(重新注册时由 registerSpectrum 拉起),避免空转 rAF
   if (!registries.size) { rafId = 0; return; }
   try {
     if (!window.__suspendHomeVisual) { // Folia 激活:主窗全部频谱组件暂停(iframe 全屏覆盖,画了也看不见)
       const spec = player.getSpectrum();
+      // 空闲(未播放/无数据)时 10fps 节流:常驻 rAF 每帧 clearRect 是纯空转
+      if (!spec || !player.playing) {
+        if (now - lastIdleFrame < 100) { rafId = requestAnimationFrame(frame); return; }
+        lastIdleFrame = now;
+      }
       for (const r of registries) {
         if (r.canvas.id === 'pb-spectrum' && window.__lyricsOverlay) continue;
         if (!r.canvas.isConnected) continue;

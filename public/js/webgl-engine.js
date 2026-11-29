@@ -4,12 +4,16 @@ import { player } from './player.js';
 
 const SPEC_BINS = 32;
 
+// 全局 DPR 档位(auto → null → 引擎默认 1.5):新注册的引擎继承当前档位
+let globalDprCap = null;
+
 export class ShaderEngine {
   constructor(canvas) {
     this.canvas = canvas;
     this.programs = {};
     this.failed = [];
     this.current = null;
+    this._dprCap = globalDprCap;
     // 视觉参数(Folia 预设系统):强度/速度/色彩覆盖
     this.params = { intensity: 1, speed: 1, c1: null, c2: null };
     this.scaledTime = 0;
@@ -235,4 +239,12 @@ export function webglAvailable(canvas) {
   } catch {
     return { ok: false, engine: null };
   }
+}
+
+// 全局渲染档位:设置页"渲染分辨率"的运行时入口(此前 setDprCap 无任何调用方,设置项无效)
+export function applyDprCap(cap) {
+  const v = cap === 'auto' ? null : Number(cap);
+  if (cap !== 'auto' && (!Number.isFinite(v) || v <= 0)) return;
+  globalDprCap = v;
+  for (const e of engines) e.setDprCap(v);
 }

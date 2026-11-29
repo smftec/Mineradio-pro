@@ -2,6 +2,7 @@
 import electron from 'electron';
 const { ipcMain, dialog, app, shell, BrowserWindow } = electron;
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { getStore, stores } from './store.js';
@@ -139,7 +140,14 @@ export function registerIpc() {
   ipcMain.handle('wallpaper:isMounted', () => isMounted());
   ipcMain.handle('wallpaper:diag', () => diagWindows());
   ipcMain.handle('we:detect', () => weBridge.detectWallpaperEngine());
-  ipcMain.handle('we:export', (_e, mode, params) => weBridge.exportToWallpaperEngine(mode, params || {}));
+  // WE 项目目录常在 Program Files 下,无权限写盘会抛异常:包成结构化结果,渲染端可 toast
+  ipcMain.handle('we:export', async (_e, mode, params) => {
+    try {
+      return await weBridge.exportToWallpaperEngine(mode, params || {});
+    } catch (e) {
+      return { ok: false, reason: e?.message || String(e) };
+    }
+  });
   ipcMain.handle('we:openProjects', () => weBridge.openWallpaperEngineProjects());
   ipcMain.on('player:command', (e, cmd, arg) => {
     broadcastExcept(e.sender, 'player:command', { cmd, arg });
@@ -239,7 +247,7 @@ export function registerIpc() {
       filters: [{ name: 'Mineradio 视觉预设', extensions: ['json'] }],
     });
     if (r.canceled || !r.filePath) return { ok: false, reason: 'canceled' };
-    writeFileSync(r.filePath, payload);
+    await writeFile(r.filePath, payload); // 异步写,不占主线程(预设虽小,统一治理同步 IO)
     return { ok: true, path: r.filePath };
   });
   ipcMain.handle('preset:load', async () => {
@@ -257,7 +265,7 @@ export function registerIpc() {
       return { ok: false, reason: e.message };
     }
   });
-  ipcMain.handle('export:saveVideo', (_e, data, filename) => {
+  ipcMain.handle('export:saveVideo', async (_e, data, filename) => {
     try {
       // 支持 Uint8Array(结构化克隆,无 base64 的 33% 膨胀与多份字符串副本)与 base64 兼容
       let buf;
@@ -275,7 +283,8 @@ export function registerIpc() {
         const ext = dot > 0 ? safe.slice(dot) : '';
         for (let n = 2; existsSync(path); n++) path = join(dir, `${stem}(${n})${ext}`);
       }
-      writeFileSync(path, buf);
+      // 异步写:录屏可达数百 MB,同步 writeFileSync 会冻结主进程数秒到数十秒(所有窗口/IPC 停摆)
+      await writeFile(path, buf);
       return { ok: true, path };
     } catch (e) {
       return { ok: false, reason: e.message };
@@ -301,7 +310,8 @@ export function registerIpc() {
       const dir = getCoverDir();
       if (!dir) return { ok: false, reason: 'cover dir not ready' };
       const hash = createHash('md5').update('custom-' + albumKey).digest('hex').slice(0, 16);
-      const ext = srcPath.slice(srcPath.lastIndexOf('.')).toLowerCase() || '.jpg';
+      // 无扩展名文件 slice(lastIndexOf('.')) 会取到末位字符当扩展名(如 ".v"),白名单校验后回退 .jpg
+      const ext = /\.(jpg|jpeg|png|webp)$/i.test(srcPath) ? srcPath.slice(srcPath.lastIndexOf('.')).toLowerCase() : '.jpg';
       const dest = join(dir, 'custom_' + hash + ext);
       copyFileSync(srcPath, dest);
       const cfg = getStore('config').data;
@@ -325,19 +335,28 @@ export function registerIpc() {
       if (!cfg.customCovers || !cfg.customCovers[albumKey]) return { ok: true, removed: false };
       delete cfg.customCovers[albumKey];
       getStore('config').scheduleSave();
-      // 恢复原始封面:重新解析该专辑全部曲目(内嵌封面经 metadata 缓存,代价可接受)
-      for (const t of library.allTracks()) {
-        if ((t.album || '未知专辑') === albumKey) await library.reindexTrack(t.path);
-      }
+      // 恢复原始封面:重新解析该专辑全部曲目(并发 4,串行 200 首专辑要等数十秒)
+      const targets = library.allTracks().filter((t) => (t.album || '未知专辑') === albumKey);
+      let idx = 0;
+      const workers = Array.from({ length: Math.min(4, targets.length) }, async () => {
+        while (idx < targets.length) {
+          const t = targets[idx++];
+          await library.reindexTrack(t.path);
+        }
+      });
+      await Promise.all(workers);
+      // 重解析后的曲目补齐缩略(ensureThumbs 已分批让出事件循环)
+      const { ensureThumbs } = await import('./metadata.js');
+      try { await ensureThumbs(library.allTracks()); } catch { /* ignore */ }
       broadcast('library:changed', { tracks: library.tracksForUi() });
       return { ok: true, removed: true };
     } catch (e) {
       return { ok: false, reason: e.message };
     }
   });
-  ipcMain.handle('app:checkFfmpeg', () => {
+  ipcMain.handle('app:checkFfmpeg', async () => {
     resetFfmpegCache();
-    const path = detectFfmpeg();
+    const path = await detectFfmpeg();
     return { found: !!path, path: path || '' };
   });
   ipcMain.handle('translation:getConfig', () => translation.getConfig());

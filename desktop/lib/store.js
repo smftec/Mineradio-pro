@@ -23,12 +23,15 @@ function deepMerge(defaults, src) {
 }
 
 class Store {
-  constructor(name, defaults = {}) {
+  constructor(name, defaults = {}, { compact = false } = {}) {
     this.name = name;
     this.defaults = defaults;
     this.data = structuredClone(defaults);
     this.dir = join(app.getPath('userData'));
     this.file = join(this.dir, name);
+    // compact:紧凑序列化。大 store(library/stats)的 1 空格缩进会让落盘体积近乎
+    // 翻倍(1.4MB → ~2.5MB),每 3-15 秒一次的周期写都是主线程同步 stringify
+    this.compact = compact;
     this._timer = null;
     this._dirty = false;
   }
@@ -51,7 +54,7 @@ class Store {
       mkdirSync(this.dir, { recursive: true });
       // 原子写:先写临时文件再 rename 覆盖,断电/崩溃不再留下截断 JSON
       const tmp = this.file + '.tmp';
-      writeFileSync(tmp, JSON.stringify(this.data, null, 1));
+      writeFileSync(tmp, this.compact ? JSON.stringify(this.data) : JSON.stringify(this.data, null, 1));
       renameSync(tmp, this.file);
       this._dirty = false;
     } catch (e) {
@@ -88,6 +91,8 @@ export function initStores() {
     crossfade: 0,
     repeat: 'off', // off | all | one
     shuffle: false,
+    sinkId: 'default', // 音频输出设备(设置页选择后持久化)
+    sortBy: 'default', // 曲库排序偏好(默认/标题/时长/添加时间)
     eq: { enabled: false, preamp: 0, preset: 'flat', bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
     libraryFolders: [],
     session: { queue: [], index: -1, position: 0, name: '' },
@@ -106,10 +111,15 @@ export function initStores() {
     translation: { enabled: false, endpoint: '', model: '', keyEncrypted: '', targetLang: 'zh-CN' },
     update: { autoCheck: true, customUrl: '', skippedVersion: '', mirror: 'auto', preferredMirror: '' },
   });
-  stores.library = new Store('library.json', { tracks: {}, folders: [] });
+  stores.library = new Store('library.json', { tracks: {}, folders: [] }, { compact: true });
   stores.playlists = new Store('playlists.json', { lists: [] });
-  stores.stats = new Store('stats.json', { tracks: {}, history: [] });
+  stores.stats = new Store('stats.json', { tracks: {}, history: [] }, { compact: true });
   for (const s of Object.values(stores)) s.load();
+  // 历史遗留清理:v3.18 前的窗口位置记忆键(mainBounds 的前身),mainBounds 已是唯一权威
+  if ('mainWindow' in stores.config.data) {
+    delete stores.config.data.mainWindow;
+    stores.config.scheduleSave();
+  }
 }
 
 export function getStore(name) {

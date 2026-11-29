@@ -7,7 +7,15 @@ if (!api) {
   throw new Error('window.mpro is unavailable: preload failed to initialize');
 }
 
-export const appInfo = await api.invoke('app:info');
+// app:info 顶层 await 兜底:handler reject 会让整个模块图加载失败 → 静默白屏,
+// 连 preload 诊断文案都没有。降级继续运行,版本号显示为未知。
+export let appInfo;
+try {
+  appInfo = await api.invoke('app:info');
+} catch (e) {
+  console.error('[api] app:info failed:', e);
+  appInfo = { version: '?', platform: 'unknown', packaged: false, degraded: true };
+}
 
 export function mediaUrl(path) {
   return `mpro://media/?path=${encodeURIComponent(path)}`;
@@ -43,6 +51,13 @@ export function esc(str) {
 
 export function toast(msg, ms = 2600, icon = null) {
   const wrap = document.getElementById('toast-wrap');
+  const now = Date.now();
+  // 同文案 500ms 内去重:批量坏文件逐首跳过时不再堆叠重复提示
+  if (msg === toast._lastMsg && now - toast._lastAt < 500) { toast._lastAt = now; return; }
+  toast._lastMsg = msg;
+  toast._lastAt = now;
+  // 上限 4 条:更早的立即移除,不无限堆叠
+  while (wrap.children.length >= 4) wrap.firstElementChild.remove();
   const el = document.createElement('div');
   el.className = 'toast' + (icon === 'success' ? ' success' : '');
   el.innerHTML = icon

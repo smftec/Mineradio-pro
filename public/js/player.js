@@ -94,8 +94,9 @@ export const player = {
         if (this._active !== key || !this.current) return;
         const badTrack = this.current;
         this._emit('error', { track: badTrack });
-        // 自动跳过坏文件,连跳超过队列长度则停止,防死循环
-        if (this._errorSkips < this.queue.length) {
+        // 自动跳过坏文件:连跳上限 8(成功播放会清零恢复)。取整条队列长度时,
+        // 大队列遇到一片损坏文件会以 ~1.2s/首的节奏连跳数千次并刷屏 toast
+        if (this._errorSkips < Math.min(this.queue.length, 8)) {
           this._errorSkips++;
           this._settled = true;
           // 校验曲目身份:1.2s 窗口内用户手动切歌时,不得误跳新曲目
@@ -496,16 +497,23 @@ export const player = {
     if (!this.current) return;
     const seconds = Math.max(0, Math.round(this.position - this._playStartPos));
     if (!completed && seconds < 1) return; // 无意义切换不记录
-    window.mpro.invoke('stats:record', this.current.id, { seconds, completed: !!completed });
+    // 主进程繁忙/窗口重启窗口期 invoke 会 reject:静默兜底,不堆积 unhandled rejection
+    window.mpro.invoke('stats:record', this.current.id, { seconds, completed: !!completed }).catch(() => {});
   },
 
   // 周期性保存进度(断点续播)
+  // 3s → 15s:每次 invoke 都会让主进程防抖落盘整个 stats.json,15s 粒度对
+  // 断点续播足够(切歌/暂停/退出时另有 recordPlay 与 flush 兜底)
   startProgressSaver() {
+    let lastSavedPos = -1;
     setInterval(() => {
       if (this.current && this.playing) {
-        window.mpro.invoke('stats:progress', this.current.id, Math.floor(this.position));
+        const pos = Math.floor(this.position);
+        if (pos === lastSavedPos) return; // 暂停/停在同一秒:不重复写
+        lastSavedPos = pos;
+        window.mpro.invoke('stats:progress', this.current.id, pos).catch(() => {});
       }
-    }, 3000);
+    }, 15000);
   },
 
   // 会话保存/恢复(断点续播队列)
@@ -517,7 +525,7 @@ export const player = {
         position: Math.floor(this.position),
         name: this.current?.title || '',
       },
-    });
+    }).catch(() => {});
   },
   startSessionSaver() {
     // 变更检测:暂停/无变化周期不再每 5 秒写一次盘(config.json 的 scheduleSave 会真正落盘)

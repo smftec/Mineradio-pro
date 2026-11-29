@@ -67,7 +67,12 @@ async function indexFile(path, { silent = false } = {}) {
     const meta = await readMetadata(path);
     const track = toTrack(path, meta);
     const existing = tracks.get(track.id);
-    if (existing) track.addedAt = existing.addedAt;
+    if (existing) {
+      track.addedAt = existing.addedAt;
+      // 封面未变时保留已生成的缩略引用:重索引(syncChangedFiles/自定义封面移除)
+      // 重建对象会丢掉 thumb,列表从此退回全尺寸解码
+      if (existing.thumb && existing.cover === track.cover) track.thumb = existing.thumb;
+    }
     // 自定义封面覆盖
     const ck = getStore('config').data;
     const cc = ck.customCovers || {};
@@ -147,9 +152,9 @@ export async function scanFolders(folders) {
     }
     // 扫描完成统一落盘(扫描期间的高频防抖写合并为一次)
     getStore('library').flushAll();
-    // 扫描完成补齐封面缩略(新解析曲目)
+    // 扫描完成补齐封面缩略(新解析曲目;分批让出事件循环,不再冻结主线程)
     try {
-      const n = ensureThumbs(allTracks());
+      const n = await ensureThumbs(allTracks());
       if (n > 0) { getStore('library').scheduleSave(); console.log('[thumbs] ensured after scan:', n); }
     } catch (e) { console.error('[thumbs]', e.message); }
   } finally {
@@ -165,7 +170,12 @@ export async function initLibrary() {
   const store = getStore('library');
   const cfg = getStore('config');
   const customCovers = cfg.data.customCovers || {};
-  for (const [id, t] of Object.entries(store.data.tracks || {})) {
+  // 分批校验文件存在性:全量同步 existsSync 在网络盘/万首库会阻塞主线程数秒,
+  // 每 200 条让出一次事件循环,窗口与 IPC 保持响应
+  const entries = Object.entries(store.data.tracks || {});
+  let removed = 0;
+  let sinceYield = 0;
+  for (const [id, t] of entries) {
     if (existsSync(t.path)) {
       // 自定义封面覆盖(按专辑键)
       const ck = t.album || '未知专辑';
@@ -173,9 +183,15 @@ export async function initLibrary() {
       tracks.set(id, t);
     } else {
       delete store.data.tracks[id];
+      removed++;
+    }
+    if (++sinceYield >= 200) {
+      sinceYield = 0;
+      await new Promise((r) => setImmediate(r));
     }
   }
-  store.scheduleSave();
+  // 有曲目消失才写盘:每次启动无条件 scheduleSave 是纯写放大
+  if (removed > 0) store.scheduleSave();
 
   const folders = store.data.folders || [];
   if (folders.length) {
@@ -184,9 +200,9 @@ export async function initLibrary() {
     startWatcher(folders);
   }
   // 后台惰性补齐封面缩略(启动 4 秒后执行一次)
-  setTimeout(() => {
+  setTimeout(async () => {
     try {
-      const n = ensureThumbs(allTracks());
+      const n = await ensureThumbs(allTracks());
       if (n > 0) {
         store.scheduleSave();
         send('library:changed', { tracks: tracksForUi() });
@@ -273,7 +289,7 @@ export function removeFolder(folder) {
   send('library:changed', { tracks: tracksForUi() });
 }
 
-export async function addFiles(paths) {
+export async function addFiles(paths, { broadcast = true } = {}) {
   let added = 0;
   let unsupported = 0;
   for (const p of paths) {
@@ -282,7 +298,9 @@ export async function addFiles(paths) {
     const isNew = !tracks.has(trackIdOf(p));
     if (await indexFile(p, { silent: true }) && isNew) added++;
   }
-  send('library:changed', { tracks: tracksForUi() });
+  // broadcast=false 供批量导入路径(dropImport)使用:每文件一次全曲库广播
+  // (结构化克隆数 MB + 渲染端全量重渲)在 200 个文件的拖入场景等于 200 次
+  if (broadcast) send('library:changed', { tracks: tracksForUi() });
   return { ok: true, added, unsupported };
 }
 
@@ -299,10 +317,12 @@ export async function dropImport(paths) {
       const r = await addFolder(p2);
       if (r?.ok) { added += r.added || 0; unsupported += r.unsupported || 0; folders++; }
     } else if (st2.isFile()) {
-      const r = await addFiles([p2]);
+      const r = await addFiles([p2], { broadcast: false });
       if (r?.ok) { added += r.added || 0; unsupported += r.unsupported || 0; }
     }
   }
+  // 整批结束统一广播一次(渲染端一次 setTracks + 重渲,替代逐文件风暴)
+  send('library:changed', { tracks: tracksForUi() });
   return { ok: true, added, unsupported, folders };
 }
 

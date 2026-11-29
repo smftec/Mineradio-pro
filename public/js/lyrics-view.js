@@ -50,7 +50,12 @@ const view = {
       this._setVisualMode(next.id);
       el.querySelector('#lv-mode').textContent = '✦ ' + next.name;
     });
-    el.querySelector('#lv-export').addEventListener('click', () => window.__exportVideo?.(this));
+    // 导出按钮单入口:导出中点击 = 停止。此前 addEventListener(启动)与导出态的
+    // onclick(停止)叠加,点「■ 停止导出」会先走启动 listener 弹"已有导出任务进行中"误报
+    el.querySelector('#lv-export').onclick = () => {
+      if (window.__exportActive) window.__stopExport?.();
+      else window.__exportVideo?.(this);
+    };
 
     el.querySelector('.lv-close').addEventListener('click', () => this.close());
 

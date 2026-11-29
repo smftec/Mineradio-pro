@@ -139,13 +139,19 @@ export async function checkForUpdates(manual = false) {
 }
 
 // 下载:直连失败自动轮换国内镜像(auto);也尊重用户指定的镜像/自定义源
+let downloading = null; // 进行中的下载 Promise:双击"下载"不再并发打断 electron-updater 内部状态
 export async function downloadUpdate() {
-  fallbackActive = true;
-  try {
-    return await downloadUpdateInner();
-  } finally {
-    fallbackActive = false;
-  }
+  if (downloading) return downloading;
+  downloading = (async () => {
+    fallbackActive = true;
+    try {
+      return await downloadUpdateInner();
+    } finally {
+      fallbackActive = false;
+      downloading = null;
+    }
+  })();
+  return downloading;
 }
 
 async function downloadUpdateInner() {

@@ -86,7 +86,10 @@ export function startServer(publicRoot) {
     }
   });
   server.on('error', (e) => console.error('[server]', e.message));
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    // 监听失败(EMFILE/套接字异常等低概率)必须 reject,否则 await startServer
+    // 永不结算,whenReady 链停在第一句 —— 窗口永不创建且零反馈
+    server.once('error', reject);
     server.listen(0, '127.0.0.1', () => {
       port = server.address().port;
       console.log('[server] listening on http://127.0.0.1:' + port);

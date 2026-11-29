@@ -8,10 +8,27 @@ import { ShaderEngine, attachEngine, webglAvailable } from './webgl-engine.js';
 let glProbe = null;
 function probeGL() {
   if (glProbe === null) {
-    try { const test = new ShaderEngine(document.createElement('canvas')); glProbe = test.ok ? 'yes' : 'no'; }
-    catch { glProbe = 'no'; }
+    try {
+      const test = new ShaderEngine(document.createElement('canvas'));
+      glProbe = test.ok ? 'yes' : 'no';
+      if (test.ok) {
+        // 探测 canvas 是 detached 的,上下文会常驻占用浏览器 WebGL 上下文配额(上限 ~16),显式释放
+        test.gl?.getExtension('WEBGL_lose_context')?.loseContext();
+      }
+    } catch { glProbe = 'no'; }
   }
   return glProbe;
+}
+
+// 上下文类型跟踪:同一 canvas 已取得一种上下文后,再请求另一种 getContext 返回 null ——
+// 2D 后请求 WebGL → shader 模式静默降级成粒子画;WebGL 后请求 2D → c2d 为 null,
+// 渲染循环每帧静默跳过,画面永久空白(歌词视图 19 模式循环切换时必现)。
+// 解决:类型不匹配时克隆替换 canvas 节点(id/样式随属性保留),新节点拿全新上下文。
+const canvasCtxType = new WeakMap();
+function replaceCanvas(old) {
+  const fresh = old.cloneNode(false);
+  old.replaceWith(fresh);
+  return fresh;
 }
 
 // 统一注册:shader id 走 WebGL,canvas2d 模式走原绘制器
@@ -24,20 +41,28 @@ export function getVisualParams() { return _activeParams; }
 window.__applyVisualParams = (p) => setVisualParams(p);
 export function registerVisual(canvas, { mode = 'particles', params = null } = {}) {
   if (params) setVisualParams(params);
-  if (SHADER_IDS.includes(mode) && probeGL() === 'yes') {
+  if (!canvas) return () => {};
+  const wantGL = SHADER_IDS.includes(mode) && probeGL() === 'yes';
+  const prev = canvasCtxType.get(canvas);
+  if (wantGL && prev === '2d') canvas = replaceCanvas(canvas);
+  if (!wantGL && prev === 'webgl') canvas = replaceCanvas(canvas);
+  if (wantGL) {
     const engine = new ShaderEngine(canvas);
+    canvasCtxType.set(canvas, 'webgl');
     if (engine.ok) {
       if (!engine.use(mode)) {
-        // 目标效果编译失败:换任一已编译成功的效果。
-        // canvas 的 context 已被 WebGL 占用,不能再交给 Canvas2D(getContext('2d') 返回 null → 渲染循环每帧 TypeError)
+        // 目标效果编译失败:换任一已编译成功的效果
         const alt = engine.listOk()[0];
         if (!alt || !engine.use(alt)) return () => {};
       }
       engine.active = true;
       return attachEngine(engine);
     }
+    // WebGL 初始化失败(gl 为 null,未消耗上下文):可以安全回落 2D
+    canvasCtxType.set(canvas, '2d');
   }
-  return registerVisualizer(canvas, { mode });
+  const unreg = registerVisualizer(canvas, { mode: FACTORIES[mode] ? mode : 'particles' });
+  return unreg;
 }
 
 export const VISUAL_MODES = [
@@ -240,6 +265,7 @@ const FACTORIES = { particles: makeParticles, ring: makeRing, wave: makeWave };
 // 注册一个可视化 canvas(跟随播放状态绘制)
 export function registerVisualizer(canvas, { mode = 'particles', idleDrift = true } = {}) {
   if (!canvas) return () => {};
+  canvasCtxType.set(canvas, '2d');
   const entry = { canvas, c2d: canvas.getContext('2d'), mode, idleDrift, engine: (FACTORIES[mode] || makeParticles)(), last: performance.now() };
   runners.add(entry);
   startLoop();
@@ -265,6 +291,17 @@ function startLoop() {
         const colors = accentColors();
         for (const r of runners) {
           if (!r.c2d || !r.canvas.isConnected) continue;
+          // 尺寸同步(500ms 一次):CSS 拉伸固定 width/height 属性在高 DPI 下模糊失真,
+          // WebGL 引擎每帧同步,2D 路径此前固定 1280×720
+          if (now - (r._lastSizeCheck || 0) > 500) {
+            r._lastSizeCheck = now;
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            const cw = r.canvas.clientWidth, ch = r.canvas.clientHeight;
+            if (cw && ch) {
+              const tw = Math.min(Math.floor(cw * dpr), 8192), th = Math.min(Math.floor(ch * dpr), 8192);
+              if (r.canvas.width !== tw || r.canvas.height !== th) { r.canvas.width = tw; r.canvas.height = th; }
+            }
+          }
           const w = r.canvas.width, h = r.canvas.height;
           const active = playing && spec;
           if (!active) {

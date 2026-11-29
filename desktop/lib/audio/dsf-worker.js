@@ -5,14 +5,14 @@ import { parentPort } from 'node:worker_threads';
 import { readFileSync, writeFileSync, statSync } from 'node:fs';
 import { dsfToWav } from './dsf-decoder.js';
 
-parentPort.on('message', ({ filePath, tmpPath, sizeLimit }) => {
+parentPort.on('message', ({ jobId, filePath, tmpPath, sizeLimit }) => {
   try {
     const st = statSync(filePath);
     if (st.size > sizeLimit) throw new Error(`DSD 文件过大(${Math.round(st.size / 1048576)}MB),暂不支持转码播放`);
     const wav = dsfToWav(readFileSync(filePath));
     writeFileSync(tmpPath, wav);
-    parentPort.postMessage({ ok: true, size: wav.length });
+    parentPort.postMessage({ jobId, ok: true, size: wav.length });
   } catch (e) {
-    parentPort.postMessage({ ok: false, error: e.message });
+    parentPort.postMessage({ jobId, ok: false, error: e.message });
   }
 });

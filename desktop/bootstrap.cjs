@@ -4,12 +4,23 @@ const { app, protocol } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 
-// GPU 崩溃自愈标记:上次 GPU 崩溃后禁用硬件加速启动
+// GPU 崩溃自愈标记:上次 GPU 崩溃后禁用硬件加速启动。
+// 文件内容 = 自上次崩溃以来的连续启动次数 —— 满 3 次自动清除并恢复硬件加速,
+// 一次偶发崩溃(驱动瞬时故障/休眠恢复)不再造成永久软件渲染。再崩则回零重来。
 let gpuDisabled = false;
 try {
   const flag = path.join(app.getPath('userData'), 'gpu-disabled.flag');
-  if (fs.existsSync(flag)) { gpuDisabled = true; }
-  if (gpuDisabled) app.disableHardwareAcceleration();
+  if (fs.existsSync(flag)) {
+    const count = parseInt(fs.readFileSync(flag, 'utf-8').trim(), 10) || 0;
+    if (count >= 3) {
+      try { fs.unlinkSync(flag); } catch { /* ignore */ }
+      console.log('[gpu] disabled-flag cleared after 3 stable boots — hardware acceleration restored');
+    } else {
+      gpuDisabled = true;
+      app.disableHardwareAcceleration();
+      fs.writeFileSync(flag, String(count + 1));
+    }
+  }
   global.__gpuFlagPath = flag;
 } catch { /* ignore */ }
 

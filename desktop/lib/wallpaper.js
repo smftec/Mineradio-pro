@@ -10,16 +10,24 @@ import { join } from 'node:path';
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 
 const require = createRequire(import.meta.url);
-const koffi = require('koffi');
-const user32 = koffi.load('user32.dll');
 
-const FindWindowW = user32.func('FindWindowW', 'int', ['str16', 'str16']);
-const FindWindowExW = user32.func('FindWindowExW', 'int', ['int', 'int', 'str16', 'str16']);
-const SendMessageW = user32.func('SendMessageW', 'int', ['int', 'uint16', 'int', 'int']);
-const SetParent = user32.func('SetParent', 'int', ['int', 'int']);
-const SetWindowPos = user32.func('SetWindowPos', 'int', ['int', 'int', 'int', 'int', 'int', 'int', 'uint32']);
-const kernel32 = koffi.load('kernel32.dll');
-const GetLastError = kernel32.func('GetLastError', 'uint32', []);
+// FFI 惰性加载:模块导入链不再在顶层触碰原生依赖。koffi 加载失败(杀软拦截
+// asarUnpack 产物 / VC++ 运行库缺失)只让壁纸功能不可用,不再拖垮整个主进程启动。
+let _ffi = null;
+function ffi() {
+  if (_ffi) return _ffi;
+  const koffi = require('koffi');
+  const user32 = koffi.load('user32.dll');
+  _ffi = {
+    FindWindowW: user32.func('FindWindowW', 'int', ['str16', 'str16']),
+    FindWindowExW: user32.func('FindWindowExW', 'int', ['int', 'int', 'str16', 'str16']),
+    SendMessageW: user32.func('SendMessageW', 'int', ['int', 'uint16', 'int', 'int']),
+    SetParent: user32.func('SetParent', 'int', ['int', 'int']),
+    SetWindowPos: user32.func('SetWindowPos', 'int', ['int', 'int', 'int', 'int', 'int', 'int', 'uint32']),
+    GetLastError: koffi.load('kernel32.dll').func('GetLastError', 'uint32', []),
+  };
+  return _ffi;
+}
 
 let wallpaperWindow = null;
 let mounted = false;
@@ -32,6 +40,7 @@ app.on('will-quit', () => {
 
 // 诊断:枚举桌面窗口树
 export function diagWindows() {
+  const { FindWindowW, FindWindowExW } = ffi();
   const progman = FindWindowW('Progman', null);
   const list = [{ w: progman, cls: 'Progman', defView: !!FindWindowExW(progman, 0, 'SHELLDLL_DefView', null) }];
   let h = 0;
@@ -45,6 +54,7 @@ export function diagWindows() {
 
 // 触发系统生成 WorkerW 并返回目标句柄(挂在图标层之后的那个)
 function findWorkerW() {
+  const { FindWindowW, FindWindowExW, SendMessageW } = ffi();
   const progman = FindWindowW('Progman', null);
   if (!progman) return null;
   SendMessageW(progman, 0x052C, 0, 0); // WM_SPAWN_WORKERW(部分系统需要两次)
@@ -115,10 +125,13 @@ export function getWallpaperWindow() {
 
 
 // 挂载动态壁纸
+// 顺序关键:先探测 WorkerW 再建窗口 —— 系统不支持时不再遗留一个隐藏的
+// 全屏 WebGL 渲染窗口(backgroundThrottling:false,常驻烧 GPU 且阻止应用退出)
 export async function mountWallpaper(mode) {
-  const win = getWallpaperWindow();
+  const { SetParent, FindWindowW, GetLastError, SetWindowPos } = ffi();
   const workerW = findWorkerW();
   if (!workerW) return { ok: false, reason: '未找到桌面 WorkerW 层(系统不支持)' };
+  const win = getWallpaperWindow();
   win.showInactive();
   const child = hwndOf(win);
   // 复用模块级 koffi 句柄:每次挂载重复 LoadLibrary 会累积 DLL 引用计数
@@ -133,6 +146,8 @@ export async function mountWallpaper(mode) {
   if (!ok) {
     const err = GetLastError();
     console.error('[wallpaper] SetParent failed, lastError:', err, 'child:', child);
+    // 回滚:两条挂载路都失败时销毁窗口,不留一个可见的未挂载黑窗钉在桌面上
+    destroyWallpaperWindow();
     return { ok: false, hwnd: workerW, lastError: err };
   }
   // 置于 Z 序最底(图标层之下),不移动不改变大小
@@ -156,4 +171,15 @@ export function unmountWallpaper() {
 
 export function isMounted() {
   return mounted;
+}
+
+// 无条件销毁壁纸窗口(挂载态与否均可):供主窗关闭/应用退出调用。
+// 壁纸窗口不在 windows 注册表里,若不清掉,window-all-closed 永不触发,
+// 主窗 X 关闭后应用会变成无 UI 的后台进程(媒体键仍生效)。
+export function destroyWallpaperWindow() {
+  if (wallpaperWindow && !wallpaperWindow.isDestroyed()) {
+    try { wallpaperWindow.destroy(); } catch { /* ignore */ }
+  }
+  wallpaperWindow = null;
+  mounted = false;
 }
