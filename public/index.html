@@ -18,7 +18,7 @@
       </div>
       <div class="tb-search">
         <svg viewBox="0 0 24 24" class="ico"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
-        <input id="search" type="text" placeholder="搜索歌曲、艺术家、专辑…  Ctrl+F 聚焦">
+        <input id="search" type="text" placeholder="搜索歌曲、艺术家、专辑…  Ctrl+F 聚焦" aria-label="搜索歌曲、艺术家、专辑">
         <button id="search-clear" class="search-clear" title="清空搜索" tabindex="-1">✕</button>
       </div>
       <div class="tb-actions">
@@ -95,7 +95,7 @@
     <!-- 播放条 -->
     <footer id="playerbar">
       <div class="pb-track">
-        <img id="pb-cover" class="pb-cover" src="./assets/icon.png" alt="" draggable="false">
+        <img id="pb-cover" class="pb-cover" src="./assets/icon.png" alt="" draggable="false" data-fb>
         <div class="pb-meta">
           <div id="pb-title" class="pb-title">未在播放</div>
           <div id="pb-artist" class="pb-artist">—</div>
@@ -152,7 +152,9 @@
     </footer>
 
     <div id="folia-interface" hidden aria-hidden="true"></div>
-    <div id="folia-load-status" style="display:none"></div>
+    <!-- 状态条显隐由 folia-host.css/.folia-ready 分支管理;内联 display:none 会压过 CSS,
+         使加载失败/看门狗提示永久不可见 -->
+    <div id="folia-load-status"></div>
     <div id="toast-wrap"></div>
     <div id="ctx-menu" class="ctx-menu hidden"></div>
   </div>

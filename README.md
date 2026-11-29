@@ -4,6 +4,38 @@
 
 ## 更新日志
 
+### v3.20.0(第二轮全量优化 — 未审计模块深审 + v3.19 回归加固 + P1×2/P2×8/P3×20)
+
+第二轮迭代:① 首次深审此前从未细审的模块(folia-host/adapter、we-bridge、protocol、lyrics、translation、backup、shortcuts、export-video、mini/桌面歌词窗、css);② 对 v3.19.0 自身 diff 做回归审计并修复其引入的 2 个 P2 与 4 个 P3;③ 清理 v3.18 遗留 P3 清单。
+
+**P1(2 项)**
+- 修复:**Folia 内重命名歌单必报错** — 适配层 renameLocalPlaylist invoke 后返回 undefined,宿主判返回值恒假 → 每次弹"请输入歌单名称"(实际已改名成功);createLocalPlaylist 同根(fire-and-forget 返回 id:null 占位,对占位对象的重命名/删除/添加全失败,且失败静默)。适配层三函数改 async 返回真实结果,宿主调用点同步 await;空名校验前置
+- 修复:**内联 onerror 被 CSP 全灭(封面回退自始失效)** — `script-src 'self'` 下曲库行/队列行/详情 hero/首页大碟/歌词视图共 5 处内联 onerror 静默不执行,封面路径失效时呈现坏图框;统一改捕获阶段 error 委托(data-fb → 默认封面、data-fb="hero" → 占位符、.card-art → 着色占位卡),顺带救活此前被判定"死规则"的 .dh-art-fallback
+
+**P2(8 项)**
+- 修复:**v3.19 回归:initLibrary 分批 yield 造成部分曲库数据窗口** — 渲染端启动早期的 lib:getAll 可能拿到半截数据,且此后无就绪广播兜底(缩略齐全的库永远停在部分数据);initLibrary 末尾无条件广播 library:changed
+- 修复:**v3.19 回归:重索引 thumb 保留先于自定义封面覆盖** — 专辑设自定义封面时保留的是旧内嵌封面的缩略,列表显示错图;顺序调换(先覆盖后保留)+ initLibrary/cover:custom 覆盖路径同步清 thumb
+- 修复:**mpro:// 白名单绕过** — 转码先于越界校验执行,曲库外任意 .ape/.dsf 可触发 ffmpeg 处理并写缓存(转码产物必过校验);越界校验前移(实现时一度误伤 APE/DSF 播放 —— ALLOWED 集不含转码格式,已按"既不认识也不可转码才拦"修正并实测 APE 转码播放恢复)
+- 修复:恢复备份后内存态不一致 — library.js 的 tracks Map 与 watcher 仍是恢复前数据,恢复与重启窗口期内写盘会把旧态写回;新增 reloadLibraryIndex(重建索引+重启 watcher+广播),relaunch 降级为 UI 兜底;exportBackup 改异步写;schema 校验收紧(Number.isInteger)
+- 修复:Folia 音量/静音回显与实际脱联 — targetVolume 只响应 Folia 自己的 setVolume,主窗改音量后 Folia 滑条显示旧值、取消静音固定回 0.8;监听 player:state 同步
+- 修复:Folia 加载失败提示永久不可见 — #folia-load-status 被内联 display:none 压过 CSS,看门狗失败文案全部静默
+- 修复:浅色主题三处不可读/不可见 — kbd-active 行标题硬编码 #fff(近白行底上消失)、玻璃变量未做 light 覆盖(搜索框近乎隐形)、更新徽标基环未做 light 覆盖;另补 tr:focus-within 行内按钮显形(键盘可达性)
+- 修复:folia-host 'play' 在 bridge 未就绪时 playQueue.push 空指针
+
+**P3(20 项精选)**
+- 稳定:store.save() 落盘前 **fsync** — 实锤事故:config/stats 同时变全零文件(rename 只保证名字原子,tmp 内容未 fsync 即发布,进程硬杀/缓存丢失即发布空壳);损坏留档机制生效、应用自愈,但用户配置与统计丢失(教训:原子写缺 fsync 是假原子)。**本轮用户 config.json/stats.json 因此丢失(默认值重启),详见更新说明**
+- 稳定:export-video rec.start 异常兜底(此前抛错则 exporting 永久卡死)+ stop catch 补 finish
+- 稳定:resetFfmpegCache 代次防竞态(设置页改路径时在途探测的 finally 会写回旧结果);export:saveVideo wx 原子避让并发同名;shortcuts 注册失败收集并 toast(键位被占用此前静默);GPU 标记读取失败单独兜底(带崩溃标记仍开加速一轮)
+- 稳定:lyrics.js track.path 缺失防御 + 外置歌词 8MB 上限;dl:config 键白名单+类型钳制(任意键任意类型入持久配置);cover:custom 图片魔数校验(封堵"任意文件复制进白名单目录"读原语);protocol 后缀 Range(bytes=-N)按 RFC 修正 + 流错误留痕
+- 稳定:pruneCache 跳过 in-flight 生成中的缓存文件;addFolder 扫描 busy 时 pending 接续(此前文件夹已入库但曲目未扫描);translation LRU 键 JSON 序列化(原 lang|text 可碰撞)+ 分批失败 continue 汇总(原任一批失败即放弃全部);we-bridge colorLit 钳 0~1 + 模板 replace 落空返回失败;translation allowKeyless 死变量清理;windows.js loadFile 失败 5s 强制 show;server.js Host 头校验
+- 体验/性能:桌面歌词逐字行仅词边界跨越时重建(此前每 tick 整行 innerHTML)+ 字号滚轮 150ms 节流;mini 进度条 mousedown+click 双 seek 去重;搜索防抖与导航竞争(navigate 取消挂起的防抖回调);排序缓存多槽化(WeakMap,分组卡不再覆写主列表缓存);replaceCanvas 遗弃旧 canvas 前 loseContext(WebGL 上下文配额);队列增量追加行补拖拽绑定(onAppend 钩子,消除 v3.19 的"仅首屏 120 行可拖");#search aria-label
+
+**测试与量化**
+- 新增 **q11 探针(11 项断言)**:Folia 歌单 RPC 契约(空名 null/真实 id/重命名 true/持久化)、封面回退委托(默认图+hero 占位符)、mpro 越界拒绝、dl:config 钳制与恢复
+- q2 加固:recovered 断言改轮询(≤4s,冷缓存/慢盘 FLAC 首缓冲不再误判)+ 坏文件短路;修复 q10 的 $ 助手 '#id' 传参 bug(getElementById 不接受选择器,此前多次误报失败)
+- 回归:q1(监听器恒定/内存 7MB)/ q2 全边界 + **APE 转码播放恢复实测**(recoveredMs 205ms,缓存命中)/ q10 20/20 / q11 11/11 全绿
+- 浅色主题实机截图目检;启动基线 486ms(与 v3.19 的 477ms 持平);测试数据全清理(曲库还原 1263 首)
+
 ### v3.19.0(全量深度优化迭代 — 稳定性 P1×3 / P2×12 + 性能×14 + 交互×17 + 测试基建修复)
 
 本轮为三路深度审查(主进程 37 项发现 / 渲染层 40+ 项 / 测试基建)后的集中修复,全部条目逐一定位源码核实。

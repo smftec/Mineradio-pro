@@ -807,7 +807,8 @@
           global.playQueue = call('cloneSongList', source); global.currentIdx = index; queueEdited(false);
         } else {
           index = (global.playQueue || []).findIndex(function (entry) { return trackId(entry) === params.id; });
-          if (index < 0) { global.playQueue.push(call('cloneSong', song)); index = global.playQueue.length - 1; queueEdited(); }
+          // playQueue 未初始化时(bridge 未就绪即点歌)直接 push 会 TypeError
+          if (index < 0) { (global.playQueue = global.playQueue || []).push(call('cloneSong', song)); index = global.playQueue.length - 1; queueEdited(); }
         }
         await call('playQueueAt', index, { manual: true });
         // Loading may fail or be superseded. Never pair the selected song with another deck's time.
@@ -899,14 +900,15 @@
         song = findSong(params.id); await call('toggleLikeSong', song);
         return { id: params.id, liked: !!call('isSpecialLikedSong', song) };
       case 'createPlaylist': {
-        var created = call('createLocalPlaylist', String(params.name || '').trim());
+        // 适配层函数为 async:必须 await 拿真实结果(id:null 占位时代不需要)
+        var created = await call('createLocalPlaylist', String(params.name || '').trim());
         if (!created) fail('INVALID_NAME', '请输入歌单名称'); return projectPlaylist(created);
       }
       case 'renamePlaylist':
         editablePlaylist(params.id);
-        if (!call('renameLocalPlaylist', params.id, String(params.name || '').trim())) fail('INVALID_NAME', '请输入歌单名称');
+        if (!(await call('renameLocalPlaylist', params.id, String(params.name || '').trim()))) fail('INVALID_NAME', '请输入歌单名称');
         return { ok: true };
-      case 'deletePlaylist': editablePlaylist(params.id); call('deleteLocalPlaylist', params.id); return { ok: true };
+      case 'deletePlaylist': editablePlaylist(params.id); await call('deleteLocalPlaylist', params.id); return { ok: true };
       case 'addToPlaylist':
       case 'removeFromPlaylist': {
         editablePlaylist(params.playlistId); source = readTrackIds(params); var count = 0;

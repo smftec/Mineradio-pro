@@ -67,16 +67,14 @@ async function indexFile(path, { silent = false } = {}) {
     const meta = await readMetadata(path);
     const track = toTrack(path, meta);
     const existing = tracks.get(track.id);
-    if (existing) {
-      track.addedAt = existing.addedAt;
-      // 封面未变时保留已生成的缩略引用:重索引(syncChangedFiles/自定义封面移除)
-      // 重建对象会丢掉 thumb,列表从此退回全尺寸解码
-      if (existing.thumb && existing.cover === track.cover) track.thumb = existing.thumb;
-    }
-    // 自定义封面覆盖
+    if (existing) track.addedAt = existing.addedAt;
+    // 自定义封面覆盖必须先于 thumb 保留:thumb 属于"最终封面" —— 若先保留旧 thumb
+    // 再把 cover 覆盖成自定义路径,列表缩略会显示旧内嵌封面的错图
     const ck = getStore('config').data;
     const cc = ck.customCovers || {};
     if (cc[track.album || '未知专辑']) track.cover = cc[track.album || '未知专辑'];
+    // 封面未变时保留已生成的缩略引用(重索引重建对象会丢 thumb,列表退回全尺寸解码)
+    if (existing && existing.thumb && existing.cover === track.cover) track.thumb = existing.thumb;
     tracks.set(track.id, track);
     getStore('library').data.tracks[track.id] = track;
     getStore('library').scheduleSave();
@@ -117,9 +115,15 @@ function walk(dir, out, unsupportedOut) {
   }
 }
 
-// 扫描多个文件夹(批量导入)
+// 扫描多个文件夹(批量导入);扫描期间新到的请求排入 pending,结束后自动接续
+// (此前 busy 直接返回"失败",但 addFolder 已把文件夹入库 → 已加入未扫描的不一致态)
+let pendingScan = [];
+
 export async function scanFolders(folders) {
-  if (scanning) return { ok: false, reason: 'busy' };
+  if (scanning) {
+    pendingScan.push(...folders);
+    return { ok: false, reason: 'busy' };
+  }
   scanning = true;
   let added = 0;
   let unsupported = 0;
@@ -161,6 +165,14 @@ export async function scanFolders(folders) {
     scanning = false;
   }
   send('library:changed', { tracks: tracksForUi() });
+  // 接续扫描期间排入的文件夹(递归调用此时 scanning 已复位)
+  if (pendingScan.length) {
+    const next = pendingScan;
+    pendingScan = [];
+    const r = await scanFolders(next);
+    added += r.added || 0;
+    unsupported += r.unsupported || 0;
+  }
   return { ok: true, added, unsupported };
 }
 
@@ -177,9 +189,11 @@ export async function initLibrary() {
   let sinceYield = 0;
   for (const [id, t] of entries) {
     if (existsSync(t.path)) {
-      // 自定义封面覆盖(按专辑键)
+      // 自定义封面覆盖(按专辑键):封面实际变化时旧 thumb 是错图,必须清掉
       const ck = t.album || '未知专辑';
-      if (customCovers[ck]) t.cover = customCovers[ck];
+      if (customCovers[ck]) {
+        if (t.cover !== customCovers[ck]) { t.cover = customCovers[ck]; t.thumb = ''; }
+      }
       tracks.set(id, t);
     } else {
       delete store.data.tracks[id];
@@ -199,6 +213,10 @@ export async function initLibrary() {
     syncChangedFiles();
     startWatcher(folders);
   }
+  // 就绪广播:v3.19 的分批 yield 窗口内,渲染端启动早期的 lib:getAll 可能拿到
+  // 部分曲库;此后只有 thumbs 补齐(n>0)才广播 —— 缩略齐全的库永远停在部分数据。
+  // 无条件广播一次,渲染端 setTracks 纠偏。
+  send('library:changed', { tracks: tracksForUi() });
   // 后台惰性补齐封面缩略(启动 4 秒后执行一次)
   setTimeout(async () => {
     try {
@@ -210,6 +228,26 @@ export async function initLibrary() {
       }
     } catch (e) { console.error('[thumbs]', e.message); }
   }, 4000);
+}
+
+// 从 store 重建内存索引 + 重启 watcher + 广播(备份恢复后调用)。
+// 此前恢复只替换 store.data:library.js 的 tracks Map 与 chokidar 还是旧数据,
+// 恢复与重启的窗口期内任何写盘事件都会把旧内存态写回新 JSON。
+export async function reloadLibraryIndex() {
+  const store = getStore('library');
+  const cfg = getStore('config');
+  const customCovers = cfg.data.customCovers || {};
+  stopWatcher();
+  tracks.clear();
+  for (const [id, t] of Object.entries(store.data.tracks || {})) {
+    if (!existsSync(t.path)) { delete store.data.tracks[id]; continue; }
+    const ck = t.album || '未知专辑';
+    if (customCovers[ck] && t.cover !== customCovers[ck]) { t.cover = customCovers[ck]; t.thumb = ''; }
+    tracks.set(id, t);
+  }
+  store.scheduleSave();
+  startWatcher(store.data.folders || []);
+  send('library:changed', { tracks: tracksForUi() });
 }
 
 // 启动后后台同步标签变更(mtime 变化的重新解析),异步并发执行不阻塞启动

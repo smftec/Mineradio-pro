@@ -59,6 +59,12 @@
   --shadow-1: 0 2px 10px rgba(30, 40, 80, .1);
   --shadow-2: 0 10px 34px rgba(30, 40, 80, .16);
   --shadow-glow: 0 6px 24px rgba(var(--accent-rgb), .35);
+  /* 玻璃质感随浅色调整:白色高光玻璃在浅色底上近乎隐形(此前未覆盖) */
+  --glass-bg: rgba(255, 255, 255, .55);
+  --glass-filter: blur(14px) saturate(1.6) brightness(1.04);
+  --glass-inset: inset 0 0 2px 1px rgba(255, 255, 255, .8), inset 0 0 10px 4px rgba(255, 255, 255, .35);
+  --glass-shadow: var(--glass-inset), 0 10px 30px rgba(30, 40, 80, .12);
+  --glass-hover-inset: inset 0 0 2px 1px rgba(255, 255, 255, .9), inset 0 0 12px 5px rgba(255, 255, 255, .4), 0 12px 34px rgba(30, 40, 80, .14), 0 0 18px rgba(255, 255, 255, .3);
 }
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -268,7 +274,10 @@ tr:hover .t-actions button { opacity: 1; }
 
 /* 键盘导航高亮 */
 .track-table tr.kbd-active td { background: rgba(var(--accent-rgb), .13); box-shadow: inset 2px 0 0 var(--accent2); }
-.track-table tr.kbd-active .t-title { color: #fff; }
+/* 标题用主题文本色:浅色主题下硬编码 #fff 在近白行底上不可读 */
+.track-table tr.kbd-active .t-title { color: var(--text); }
+/* 键盘聚焦行内按钮时显形(opacity 0 仅靠 tr:hover 显形,键盘用户看不见) */
+.track-table tr:focus-within .t-actions button { opacity: 1; }
 
 /* 拖拽排序指示 */
 .track-table tr.drag-src { opacity: .4; }
@@ -985,6 +994,7 @@ body.accent-pulse::after {
 .update-badge .ring-base {
   fill: none; stroke: rgba(255, 255, 255, .14); stroke-width: 1.65;
 }
+[data-theme="light"] .update-badge .ring-base { stroke: rgba(15, 20, 40, .2); }
 .update-badge .ring-dash {
   fill: none; stroke: var(--accent2); stroke-width: 1.65; stroke-linecap: round;
   stroke-dasharray: 48 18; stroke-dashoffset: 0;

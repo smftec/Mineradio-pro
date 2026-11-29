@@ -1,7 +1,7 @@
 // 主窗口入口:状态 + 路由 + 播放条 + 公共交互
 import { api, appInfo, coverUrl, thumbUrl, fmtTime, esc, toast } from './api.js';
 import { player } from './player.js';
-import { renderView, renderHome, renderRecordWall, bindTable, bindDragReorder, EQ_BARS, trackTable, ACTIONS_PLAY_ALL, setupIncrementalList, registerIncrementalRows, PAGE_SIZE, invalidateSortCache } from './views.js';
+import { renderView, renderHome, renderRecordWall, bindTable, bindDragReorder, bindDragRows, EQ_BARS, trackTable, ACTIONS_PLAY_ALL, setupIncrementalList, registerIncrementalRows, PAGE_SIZE, invalidateSortCache } from './views.js';
 import { setVisualParams } from './visual-modes.js';
 import { registerSpectrum } from './visualizer.js';
 import { applyDprCap } from './webgl-engine.js';
@@ -29,6 +29,9 @@ const state = {
     if (view === '__playlists') return this.navigate('playlists');
     this.view = view;
     this.params = params;
+    // 取消挂起的搜索防抖:键入后 150ms 内点击导航,防抖回调会把用户强行拽回曲库
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
     document.querySelectorAll('.nav-item[data-view]').forEach((n) => {
       n.classList.toggle('active', n.dataset.view === view);
     });
@@ -91,6 +94,9 @@ const state = {
   player, // 歌词视图等模块需要访问播放引擎
 };
 window.__state = state; // 调试用
+
+// 搜索防抖定时器(模块级:navigate 需要在用户切走时取消挂起的过滤回调)
+let searchDebounceTimer = null;
 
 // ---------------- 播放控制 ----------------
 function playTracks(tracks, startIndex) {
@@ -336,11 +342,10 @@ function bindChrome() {
   // 搜索(150ms 防抖:每个键入字符触发全量过滤+重渲,连续输入时防抖消掉中间态)
   const search = $('search');
   const searchWrap = document.querySelector('.tb-search');
-  let searchTimer = null;
   search.addEventListener('input', () => {
     searchWrap.classList.toggle('has-value', search.value.length > 0);
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(() => {
       const q = search.value.trim().toLowerCase();
       if (!q) {
         state.filteredTracks = null;
@@ -742,7 +747,7 @@ function renderQueueView(root) {
   const qRow = ({ t, i }, isNow) => `<tr data-id="${t.id}" class="${isNow ? 'playing' : ''}">
         <td class="t-num" data-i="${i}">${isNow ? EQ_BARS : i + 1}</td>
         <td style="max-width:340px"><div class="t-title-cell">
-          <img class="t-cover" src="${thumbUrl(t) || './assets/default-cover.png'}" loading="lazy" alt="" onerror="this.src='./assets/default-cover.png'">
+          <img class="t-cover" src="${thumbUrl(t) || './assets/default-cover.png'}" loading="lazy" alt="" data-fb>
           <div style="min-width:0"><div class="t-title">${esc(t.title)}</div></div>
         </div></td>
         <td class="t-artist">${esc(t.artist)}</td>
@@ -763,7 +768,8 @@ function renderQueueView(root) {
     player.clearQueue({ keepCurrent: true });
     toast('已清空队列(保留当前曲目)');
   });
-  registerIncrementalRows(root, upcoming, upcomingHtml);
+  registerIncrementalRows(root, upcoming, upcomingHtml,
+    (nodes) => bindDragRows(nodes, (f, t, b) => player.moveInQueue(f, t, b)));
   if (player.queue.length > 1) bindDragReorder(root, (f, t, b) => player.moveInQueue(f, t, b));
 }
 
@@ -971,11 +977,11 @@ state.reloadLibrary = async function () {
 function setTracks(tracks) {
   state.tracks = tracks;
   state.trackMap = new Map(tracks.map((t) => [t.id, t]));
-  invalidateSortCache(); // 排序缓存按数组引用判定:数组内容变了必须失效
+  invalidateSortCache(tracks); // 排序缓存按数组引用判定:新引用无槽,old ref 随 GC 回收
   if (state.filteredTracks) {
     const ids = new Set(tracks.map((t) => t.id));
     state.filteredTracks = state.filteredTracks.filter((t) => ids.has(t.id));
-    invalidateSortCache();
+    invalidateSortCache(state.filteredTracks);
   }
 }
 
@@ -1056,7 +1062,7 @@ function bindLibraryEvents() {
       const idx = state.tracks.findIndex((t) => t.id === track.id);
       if (idx >= 0) state.tracks[idx] = track;
       state.trackMap.set(track.id, track);
-      invalidateSortCache(); // 就地替换元素:排序键可能已变
+      invalidateSortCache(state.tracks); // 就地替换元素:排序键可能已变
     }
   });
   api.on('library:removed', ({ id }) => {
@@ -1141,9 +1147,15 @@ function bindUpdateEvents() {
   };
 }
 
-// ---------------- 壁纸挂载状态(全局跟踪,推送节流用) ----------------
+  // ---------------- 壁纸挂载状态(全局跟踪,推送节流用) ----------------
 function bindWallpaperState() {
   api.on('wallpaper:state', (s2) => { state.wallpaperActive = !!s2.active; });
+  // 媒体键注册失败(键位被其他程序占用):此前完全静默,用户以为生效了
+  api.on('shortcuts:failed', (failed) => {
+    if (Array.isArray(failed) && failed.length) {
+      toast('媒体键注册失败(可能被其他程序占用):' + failed.join(', '), 6000);
+    }
+  });
 }
 
 // Folia 界面切换:宿主自管按钮文字/标题(updateButtons),此处无需额外同步

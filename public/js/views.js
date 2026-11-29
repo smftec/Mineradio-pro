@@ -19,7 +19,7 @@ function trackRow(t, i, playingId) {
   return `<tr data-id="${t.id}" class="${isPlaying ? 'playing' : ''}">
     <td class="t-num" data-i="${i}">${isPlaying ? EQ_BARS : i + 1}</td>
     <td style="max-width:340px"><div class="t-title-cell">
-      <img class="t-cover" src="${cover}" loading="lazy" alt="" onerror="this.src='${DEFAULT_COVER}'">
+      <img class="t-cover" src="${cover}" loading="lazy" alt="" data-fb>
       <div style="min-width:0"><div class="t-title">${esc(t.title)}</div></div>
     </div></td>
     <td class="t-artist" data-artist="${esc(t.artist)}">${esc(t.artist)}</td>
@@ -36,17 +36,21 @@ export const PAGE_SIZE = 120; // 大曲库增量渲染:初始/每次追加 120 �
 const GRID_PAGE = 60;         // 网格(艺术家/专辑/流派/年代/唱片墙)每页卡片数
 
 // ---------- 排序(带引用缓存:搜索每个键入字符不再重排全量数组) ----------
-// 缓存按数组引用判定:setTracks/library:updated 换数组或改元素时由 invalidateSortCache() 失效
-let _sortCache = { ref: null, key: null, out: null };
+// 多槽 WeakMap:ref → Map(key → 结果)。单槽版会被分组卡的 sortDefault(list) 覆写,
+// 主列表缓存频繁 miss。就地改元素(library:updated)时由 invalidateSortCache(ref) 精确失效
+const _sortCache = new WeakMap();
 const CMP_DEFAULT = (a, b) =>
   (a.albumArtist || a.artist).localeCompare(b.albumArtist || b.artist, 'zh') ||
   (a.album || '').localeCompare(b.album || '', 'zh') ||
   (a.trackNo || 0) - (b.trackNo || 0);
 
 function sortWithCache(tracks, key, cmp) {
-  if (_sortCache.ref === tracks && _sortCache.key === key) return _sortCache.out;
+  let slot = _sortCache.get(tracks);
+  if (!slot) { slot = new Map(); _sortCache.set(tracks, slot); }
+  const hit = slot.get(key);
+  if (hit) return hit;
   const out = [...tracks].sort(cmp);
-  _sortCache = { ref: tracks, key, out };
+  slot.set(key, out);
   return out;
 }
 
@@ -54,7 +58,7 @@ export function sortDefault(tracks) {
   return sortWithCache(tracks, 'default', CMP_DEFAULT);
 }
 
-// 曲库排序切换(C44):default=艺术家→专辑→曲目号
+// 曲库排序切换:default=艺术家→专辑→曲目号
 export function sortTracks(tracks, sortBy) {
   switch (sortBy) {
     case 'title': return sortWithCache(tracks, 'title', (a, b) => (a.title || '').localeCompare(b.title || '', 'zh'));
@@ -64,8 +68,8 @@ export function sortTracks(tracks, sortBy) {
   }
 }
 
-export function invalidateSortCache() {
-  _sortCache = { ref: null, key: null, out: null };
+export function invalidateSortCache(ref) {
+  if (ref) _sortCache.delete(ref);
 }
 
 export function trackTable(tracks, playingId) {
@@ -211,8 +215,10 @@ function appendBatch() {
   const tpl = document.createElement('template');
   tpl.innerHTML = listCtx.rowHtml(start, batch.length);
   // 单次批量插入:120 次逐行 append 会逐次失效布局(实测一批 ~62ms,大库滚动有可感掉帧)
+  const nodes = [...tpl.content.children];
   listCtx.tbody.appendChild(tpl.content);
   listCtx.offset = start + batch.length;
+  listCtx.onAppend?.(nodes);
   if (listCtx.offset >= listCtx.tracks.length) {
     listCtx.sentinel?.remove();
     detachIncScroll();
@@ -235,14 +241,15 @@ export function setupIncrementalList(root, state, tracks, playlistId = null) {
   attachIncScroll();
 }
 
-// 队列等自定义行模板的增量注册(行 HTML 由调用方按 (start, count) 提供)
-export function registerIncrementalRows(root, tracks, rowHtml) {
+// 队列等自定义行模板的增量注册(行 HTML 由调用方按 (start, count) 提供;
+// onAppend(nodes) 供追加行补绑行级监听,如队列拖拽)
+export function registerIncrementalRows(root, tracks, rowHtml, onAppend = null) {
   detachIncScroll();
   if (tracks.length <= PAGE_SIZE) return;
   const tbody = root.querySelector('.track-body');
   const sentinel = root.querySelector('#list-more');
   if (!tbody || !sentinel) return;
-  Object.assign(listCtx, { tracks, playlistId: null, state: null, offset: PAGE_SIZE, tbody, sentinel, rowHtml });
+  Object.assign(listCtx, { tracks, playlistId: null, state: null, offset: PAGE_SIZE, tbody, sentinel, rowHtml, onAppend });
   attachIncScroll();
 }
 
@@ -458,7 +465,7 @@ function viewGroupDetail(root, state, kind, value) {
       <div class="dh-blur" style="background-image:url('${withArt ? coverUrl(withArt) : ''}')"></div>
       <div class="dh-veil"></div>
       <div class="dh-art ${withArt ? '' : phClass(value)}">${withArt
-        ? `<img src="${coverUrl(withArt)}" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'dh-art-fallback',textContent:'♪'}))">`
+        ? `<img src="${coverUrl(withArt)}" data-fb="hero">`
         : esc(initialOf(value))}</div>
       <div class="dh-meta">
         <div class="dh-kind">${heroLabel}</div>
@@ -535,8 +542,12 @@ function viewMostPlayed(root, state) {
 
 // 拖拽排序通用绑定:行可拖动,drop 时回调 onMove(fromId, toId, below)
 export function bindDragReorder(root, onMove) {
+  bindDragRows([...root.querySelectorAll('tr[data-id]')], onMove);
+}
+// 指定行集合的拖拽绑定(增量追加行复用;dragId 闭包每批独立,跨批拖拽由重渲染兜底)
+export function bindDragRows(rows, onMove) {
   let dragId = null;
-  root.querySelectorAll('tr[data-id]').forEach((tr) => {
+  rows.forEach((tr) => {
     tr.draggable = true;
     tr.addEventListener('dragstart', (e) => {
       dragId = tr.dataset.id;
@@ -604,7 +615,7 @@ export function renderRecordWall(root, state) {
     // 卡片展示位用 96px 缩略:全尺寸内嵌封面(常见 1000×1000)逐张解码是首帧卡顿主因
     const cover = thumbUrl(t) || './assets/default-cover.png';
     return `<div class="wall-card" data-album="${esc(t.album)}" title="${esc(t.album)}">
-      <img src="${cover}" loading="lazy" alt="" draggable="false">
+      <img src="${cover}" loading="lazy" alt="" draggable="false" data-fb>
       <div class="wall-sub">${esc(t.artist)}</div>
       <div class="wall-label">${esc(t.album)}</div>
     </div>`;
@@ -633,15 +644,31 @@ function bindCards(root, state) {
   // 已由 #view-root 事件委托接管([data-nav]/.card-play/.wall-card/.home-tile):保留空实现兼容旧调用
 }
 
-// 封面加载失败 → 按名称着色的占位卡(error 事件不冒泡,捕获阶段统一委托)
+// 封面加载失败统一回退(error 事件不冒泡,捕获阶段委托)。
+// 此前靠内联 onerror 属性,但 CSP script-src 'self' 使其全部静默失效;
+// data-fb:回退默认封面;data-fb="hero":详情页大图 → 占位符 div;
+// .card-art(网格卡):按名称着色的占位卡。
 document.addEventListener('error', (e) => {
   const img = e.target;
-  if (img && img.tagName === 'IMG' && img.classList.contains('card-art') && img.dataset.ph) {
+  if (!img || img.tagName !== 'IMG') return;
+  if (img.classList.contains('card-art') && img.dataset.ph) {
     const div = document.createElement('div');
     div.className = 'card-art placeholder ' + (img.dataset.phc || 'ph-0');
     div.textContent = img.dataset.ph;
     img.replaceWith(div);
+    return;
   }
+  if (!img.dataset.fb) return;
+  if (img.dataset.fb === 'hero') {
+    const div = document.createElement('div');
+    div.className = 'dh-art-fallback';
+    div.textContent = '♪';
+    img.replaceWith(div);
+    return;
+  }
+  if (img.dataset.fbDone) return; // 默认封面本身缺失时不无限重试
+  img.dataset.fbDone = '1';
+  img.src = './assets/default-cover.png';
 }, true);
 
 // ---------------- Home 大屏首页(原版 hero 语言) ----------------
@@ -701,7 +728,7 @@ export function renderHome(root, state) {
           <span style="color:var(--faint);font-size:12.5px">也可以直接把文件/文件夹拖进窗口</span>
         </div>`}
         <div class="home-visual ${playing ? "" : "drift"}">
-          <img class="home-disc ${playing ? 'spinning' : ''}" id="hm-disc" src="${cover}" onerror="this.src='./assets/default-cover.png'" draggable="false">
+          <img class="home-disc ${playing ? 'spinning' : ''}" id="hm-disc" src="${cover}" data-fb draggable="false">
           <div class="home-eq ${playing ? 'live' : ''}" aria-hidden="true">
             <span></span><span></span><span></span><span></span><span></span><span></span>
           </div>
@@ -718,7 +745,7 @@ export function renderHome(root, state) {
         const cover2 = thumbUrl(t) || './assets/default-cover.png';
         const big = i < 2;
         return `<div class="home-tile float" data-album="${esc(t.album)}">
-          <img src="${cover2}" loading="lazy" alt="" draggable="false">
+          <img src="${cover2}" loading="lazy" alt="" draggable="false" data-fb>
           ${big ? `<div class="tile-sub">${esc(t.artist)}</div><div class="tile-label">${esc(t.album)}</div>` : ''}
         </div>`;
       }).join('')}

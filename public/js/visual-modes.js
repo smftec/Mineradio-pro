@@ -26,6 +26,11 @@ function probeGL() {
 // 解决:类型不匹配时克隆替换 canvas 节点(id/样式随属性保留),新节点拿全新上下文。
 const canvasCtxType = new WeakMap();
 function replaceCanvas(old) {
+  // 遗弃前显式释放 WebGL 上下文:歌词视图 19 模式 2D↔shader 循环切换时,
+  // 每次类型翻转都会弃掉一个活跃上下文,触及浏览器 ~16 上下文配额后新引擎静默降级
+  if (canvasCtxType.get(old) === 'webgl') {
+    try { old.getContext('webgl')?.getExtension('WEBGL_lose_context')?.loseContext(); } catch { /* ignore */ }
+  }
   const fresh = old.cloneNode(false);
   old.replaceWith(fresh);
   return fresh;

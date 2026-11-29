@@ -1,7 +1,7 @@
 // 通用 JSON 持久化:防抖写入,退出时 flush
 import electron from 'electron';
 const { app } = electron;
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync } from 'node:fs';
+import { readFileSync, mkdirSync, existsSync, renameSync, openSync, writeSync, fsyncSync, closeSync } from 'node:fs';
 import { join } from 'node:path';
 
 function deepMerge(defaults, src) {
@@ -52,9 +52,17 @@ class Store {
   save() {
     try {
       mkdirSync(this.dir, { recursive: true });
-      // 原子写:先写临时文件再 rename 覆盖,断电/崩溃不再留下截断 JSON
+      // 原子写:tmp 写入 + fsync 后才 rename 发布。仅 tmp+rename 时,rename 只保证
+      // "名字"原子替换 —— tmp 内容若因进程硬杀/缓存丢失未落盘,会把全零文件发布出去
+      // (v3.19→3.20 实锤发生过:config/stats 同时变全零)。fsync 后数据才允许见名。
       const tmp = this.file + '.tmp';
-      writeFileSync(tmp, this.compact ? JSON.stringify(this.data) : JSON.stringify(this.data, null, 1));
+      const fd = openSync(tmp, 'w');
+      try {
+        writeSync(fd, this.compact ? JSON.stringify(this.data) : JSON.stringify(this.data, null, 1));
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
       renameSync(tmp, this.file);
       this._dirty = false;
     } catch (e) {

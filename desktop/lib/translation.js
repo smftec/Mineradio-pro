@@ -76,7 +76,9 @@ function redact(message) {
 async function request(messages, { timeoutMs = TIMEOUT_MS } = {}) {
   const cfg = getStore('config').data.translation || {};
   const apiKey = decryptKey();
-  if (!cfg.enabled || !cfg.endpoint || !cfg.model || (cfg.endpoint.includes('api.openai.com') && !apiKey && !cfg.allowKeyless)) {
+  // openai.com 官方端点必须有 key(本地/自建端点无此限制);allowKeyless 此前是无任何
+  // 写入方的死变量,条件恒等价于该语义,删除避免误读
+  if (!cfg.enabled || !cfg.endpoint || !cfg.model || (cfg.endpoint.includes('api.openai.com') && !apiKey)) {
     throw Object.assign(new Error('请先在设置中配置并启用翻译源'), { code: 'NOT_CONFIGURED' });
   }
   const controller = new AbortController();
@@ -123,17 +125,22 @@ export async function testTranslation() {
 export async function translateLines(lines, targetLang) {
   const cfg = getStore('config').data.translation || {};
   const lang = targetLang || cfg.targetLang || 'zh-CN';
+  // 键用 JSON 序列化:'a|b' + 'c' 与 'a' + 'b|c' 会撞出同一键(目标语言是自由字符串)
+  const cacheKey = (text) => JSON.stringify([lang, text]);
   const result = new Array(lines.length).fill(null);
   const pending = [];
   lines.forEach((text, i) => {
     if (!text || !text.trim()) { result[i] = ''; return; }
-    const cached = cacheGet(`${lang}|${text}`);
+    const cached = cacheGet(cacheKey(text));
     if (cached !== undefined) result[i] = cached;
     else pending.push(i);
   });
   if (!pending.length) return { lines: result, cachedOnly: true };
 
-  // 分批(每批 ≤ 10 行),失败不阻塞(返回 null 行)
+  // 分批(每批 ≤ 10 行):单批失败继续后续批次,结尾汇总错误(此前任一批失败即
+  // return,剩余 pending 全部放弃,与"失败不阻塞"注释不符)
+  let firstError = null;
+  let firstErrorCode = null;
   for (let start = 0; start < pending.length; start += 10) {
     const batch = pending.slice(start, start + 10);
     const texts = batch.map((i) => lines[i]);
@@ -149,12 +156,13 @@ export async function translateLines(lines, targetLang) {
       batch.forEach((idx, j) => {
         const t = typeof arr[j] === 'string' ? arr[j].trim() : '';
         result[idx] = t;
-        if (t) cacheSet(`${lang}|${lines[idx]}`, t);
+        if (t) cacheSet(cacheKey(lines[idx]), t);
       });
     } catch (e) {
       console.error('[translation] batch failed:', redact(e.message));
-      return { lines: result, error: redact(e.message), code: e.code };
+      if (!firstError) { firstError = e.message; firstErrorCode = e.code; }
     }
   }
+  if (firstError) return { lines: result, error: redact(firstError), code: firstErrorCode };
   return { lines: result };
 }

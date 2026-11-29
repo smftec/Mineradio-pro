@@ -89,19 +89,27 @@ export function findExternalLyric(trackPath) {
 
 // 汇总:外置优先,其次内嵌
 // 返回 { source: 'external'|'embedded'|null, lines }
+const EXT_LYRIC_MAX = 8 * 1024 * 1024; // 同目录误放超大文件(视频/整库压缩包)时不读入内存
+
 export function getLyrics(track) {
-  if (!track) return { source: null, lines: [] };
+  if (!track?.path) return { source: null, lines: [] }; // path 缺失时 findExternalLyric 会 TypeError
   const extPath = findExternalLyric(track.path);
   if (extPath) {
     try {
-      const buf = readFileSync(extPath);
-      const text = decodeBuffer(buf);
-      const lines = parseLrc(text);
-      if (lines.length) return { source: 'external', file: extPath, lines };
-      // 无时间戳的纯文本歌词
-      const plain = text.split(/\r\n|\n|\r/).map((s) => s.trim()).filter(Boolean)
-        .map((t, i) => ({ time: i === 0 ? 0 : -1, text: t, words: null }));
-      if (plain.length) return { source: 'external', file: extPath, lines: plain, plain: true };
+      let buf = readFileSync(extPath);
+      if (buf.length > EXT_LYRIC_MAX) {
+        console.warn('[lyrics] external lyric too large, skipped:', extPath, buf.length);
+        buf = null;
+      }
+      if (buf) {
+        const text = decodeBuffer(buf);
+        const lines = parseLrc(text);
+        if (lines.length) return { source: 'external', file: extPath, lines };
+        // 无时间戳的纯文本歌词
+        const plain = text.split(/\r\n|\n|\r/).map((s) => s.trim()).filter(Boolean)
+          .map((t, i) => ({ time: i === 0 ? 0 : -1, text: t, words: null }));
+        if (plain.length) return { source: 'external', file: extPath, lines: plain, plain: true };
+      }
     } catch { /* 落入内嵌 */ }
   }
   if (track.lyrics) {

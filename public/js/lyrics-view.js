@@ -30,7 +30,7 @@ const view = {
         <button class="btn lv-close"><svg viewBox="0 0 24 24" class="ico" style="width:14px;height:14px"><path d="M6 6l12 12M18 6L6 18"/></svg> 退出歌词</button>
       </div>
       <div class="lv-left">
-        <img class="lv-cover" src="${coverSrc}" onerror="this.src='./assets/default-cover.png'">
+        <img class="lv-cover" src="${coverSrc}" data-fb>
         <div class="lv-info">
           <div class="lv-title">${esc(t?.title || '未在播放')}</div>
           <div class="lv-artist">${esc(t?.artist || '—')}</div>

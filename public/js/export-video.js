@@ -146,7 +146,8 @@ export function startExport(lv) {
     cancelAnimationFrame(raf);
     clearInterval(checkEnd);
     unregTrack?.(); unregQueueEnd?.();
-    try { if (rec.state !== 'inactive') rec.stop(); } catch {}
+    try { if (rec.state !== 'inactive') rec.stop(); }
+    catch { finish(); } // stop 抛错时 onstop 不会触发,不兜底 finish 会永久卡死导出状态
   };
 
   exporting = true;
@@ -218,7 +219,19 @@ export function startExport(lv) {
     }
   };
 
-  rec.start(1000);
+  try {
+    rec.start(1000);
+  } catch (e) {
+    // start 抛错(格式/流异常)时 exporting 永久为 true,后续导出全被"已有任务"拦截
+    cancelAnimationFrame(raf);
+    clearInterval(checkEnd);
+    unregTrack?.(); unregQueueEnd?.();
+    finish();
+    try { stream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
+    restoreBtn();
+    toast('录制启动失败:' + (e?.message || e), 5000);
+    return;
+  }
   drawFrame();
   toast(`开始导出视频(录制中,曲目结束自动保存)…`, 4500);
 

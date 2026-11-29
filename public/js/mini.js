@@ -60,16 +60,22 @@ api.on('mini:collapsed', (on) => {
 // 进度条:点击 + 拖拽(与主窗一致;此前只支持点击)
 const prog = $('m-progress');
 let progDrag = false;
+let lastSeekAt = 0;
 const seekFromEvent = (e) => {
   if (!latest?.duration) return;
   const rect = prog.getBoundingClientRect();
   const t = Math.max(0, Math.min(latest.duration, ((e.clientX - rect.left) / rect.width) * latest.duration));
+  lastSeekAt = Date.now();
   api.send('player:command', 'seek', t);
 };
 prog.addEventListener('mousedown', (e) => { progDrag = true; seekFromEvent(e); });
 window.addEventListener('mousemove', (e) => { if (progDrag) seekFromEvent(e); });
 window.addEventListener('mouseup', () => { progDrag = false; });
-prog.addEventListener('click', seekFromEvent);
+prog.addEventListener('click', (e) => {
+  // 拖拽刚结束时 click 与 mousedown 是同一位置:500ms 内去重,不再发一次相同 seek
+  if (Date.now() - lastSeekAt < 500) return;
+  seekFromEvent(e);
+});
 
 // 置顶切换
 let onTop = true;

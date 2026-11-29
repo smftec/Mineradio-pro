@@ -16,12 +16,14 @@ const SUPPORTED_TRANSCODE = new Set(['.ape', '.dsf']);
 let ffmpegPath = null;
 let ffmpegChecked = false;
 let ffmpegPromise = null;
+let ffmpegGen = 0; // 探测代次:reset 后旧探测的 finally 不得写回新状态(否则拿到 reset 前的旧路径)
 
 export function isTranscodable(filePath) {
   return SUPPORTED_TRANSCODE.has(filePath.slice(filePath.lastIndexOf('.')).toLowerCase());
 }
 
 export function resetFfmpegCache() {
+  ffmpegGen++;
   ffmpegChecked = false;
   ffmpegPath = null;
   ffmpegPromise = null;
@@ -41,14 +43,20 @@ function probeBin(bin) {
 // ffmpeg 探测(异步):设置中自定义路径优先;并发调用共享同一次探测
 export async function detectFfmpeg() {
   if (ffmpegChecked) return ffmpegPath;
+  const gen = ffmpegGen;
   if (!ffmpegPromise) {
     ffmpegPromise = (async () => {
       const custom = getStore('config').data.ffmpegPath;
-      if (custom && await probeBin(custom)) { ffmpegPath = custom; return ffmpegPath; }
-      if (await probeBin('ffmpeg')) { ffmpegPath = 'ffmpeg'; return ffmpegPath; }
-      ffmpegPath = null;
+      if (custom && await probeBin(custom)) return custom;
+      if (await probeBin('ffmpeg')) return 'ffmpeg';
       return null;
-    })().finally(() => { ffmpegChecked = true; ffmpegPromise = null; });
+    })().then((p) => {
+      // 代次校验:reset 后旧探测作废,不写回(checkFfmpeg = reset + await,此窗口真实存在)
+      if (gen === ffmpegGen) { ffmpegPath = p; ffmpegChecked = true; }
+      return p;
+    }).finally(() => {
+      if (gen === ffmpegGen) ffmpegPromise = null;
+    });
   }
   return ffmpegPromise;
 }
@@ -85,6 +93,8 @@ function pruneCache() {
       }
     }
     const files = readdirSync(dir).filter((f) => f.endsWith('.wav'))
+      // 跳过 in-flight 正在生成的目标文件:rename 前被 prune 删掉会让 seek 后拿到旧句柄
+      .filter((f) => !inflight.has(join(dir, f)))
       .map((f) => {
         const fp = join(dir, f);
         let st = null;

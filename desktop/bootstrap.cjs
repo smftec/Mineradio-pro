@@ -11,14 +11,16 @@ let gpuDisabled = false;
 try {
   const flag = path.join(app.getPath('userData'), 'gpu-disabled.flag');
   if (fs.existsSync(flag)) {
-    const count = parseInt(fs.readFileSync(flag, 'utf-8').trim(), 10) || 0;
+    let count = 0;
+    // 读取失败(权限/文件锁)单独兜底:按"文件存在"禁用硬件加速,而非静默带崩溃标记开加速
+    try { count = parseInt(fs.readFileSync(flag, 'utf-8').trim(), 10) || 0; } catch { count = 0; }
     if (count >= 3) {
       try { fs.unlinkSync(flag); } catch { /* ignore */ }
       console.log('[gpu] disabled-flag cleared after 3 stable boots — hardware acceleration restored');
     } else {
       gpuDisabled = true;
       app.disableHardwareAcceleration();
-      fs.writeFileSync(flag, String(count + 1));
+      try { fs.writeFileSync(flag, String(count + 1)); } catch { /* ignore */ }
     }
   }
   global.__gpuFlagPath = flag;

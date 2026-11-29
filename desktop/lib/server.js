@@ -33,6 +33,11 @@ export function startServer(publicRoot) {
   }
   server = http.createServer((req, res) => {
     try {
+      // Host 校验:仅接受本机来源,DNS rebinding / 跨站探测直接拒绝
+      const host = String(req.headers.host || '');
+      if (!/^127\.0\.0\.1(:\d+)?$/.test(host)) {
+        res.writeHead(403); res.end('forbidden'); return;
+      }
       const u = new URL(req.url, 'http://127.0.0.1');
       let pathname = u.pathname;
 

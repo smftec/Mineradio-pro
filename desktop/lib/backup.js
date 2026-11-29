@@ -1,8 +1,10 @@
 // 整机备份导出/恢复(曲库索引 + 歌单 + 统计 + 设置,不含音频文件)
 import electron from 'electron';
 const { dialog, app } = electron;
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { getStore, stores } from './store.js';
+import { reloadLibraryIndex } from './library.js';
 
 const SCHEMA = 1;
 
@@ -25,7 +27,8 @@ export async function exportBackup(parentWin) {
     playlists: stores.playlists.data,
     stats: stores.stats.data,
   };
-  writeFileSync(r.filePath, JSON.stringify(payload));
+  // 异步写:大曲库含歌词全文可达数十 MB,同步写冻结主进程(设置页调用链无 catch)
+  await writeFile(r.filePath, JSON.stringify(payload));
   return r.filePath;
 }
 
@@ -44,7 +47,7 @@ export async function importBackup(parentWin) {
   } catch {
     return { ok: false, reason: '文件不是有效的 JSON 备份' };
   }
-  if (payload.app !== 'mineradio-pro' || !payload.schema) {
+  if (payload.app !== 'mineradio-pro' || !Number.isInteger(payload.schema) || payload.schema < 1) {
     return { ok: false, reason: '这不是 Mineradio pro 的备份文件' };
   }
   if (payload.schema > SCHEMA) {
@@ -85,6 +88,9 @@ export async function importBackup(parentWin) {
   // 整体替换了 .data 引用,_dirty 仍为 false,flushAll 不会写盘 → 必须显式落盘,
   // 否则 1.5s 后的 relaunch 会带着旧 JSON 重启,恢复内容静默回滚
   for (const s of Object.values(stores)) s.save();
+  // 内存态即时重建:library.js 的 tracks Map 与 watcher 此前仍是恢复前的数据,
+  // 恢复与重启窗口期内任何写盘事件都会把旧内存态写回新 JSON(relaunch 仅作 UI 兜底)
+  try { await reloadLibraryIndex(); } catch (e) { console.error('[backup] reload failed:', e.message); }
 
   return { ok: true, restart: true };
 }

@@ -107,6 +107,14 @@
   };
   window.targetVolume = 0.8;
   window.lastNonZeroVolume = 0.8;
+  // 音量/静音回显随主窗同步:targetVolume 此前只在 Folia 自己 setVolume 时更新,
+  // 主窗播放条改音量后 Folia 滑条仍显示旧值;取消静音也固定回静态 0.8
+  window.mpro.on('player:state', function () {
+    var p = P(); if (!p) return;
+    var v = typeof p.volume === 'number' ? p.volume : 0.8;
+    window.targetVolume = v;
+    if (v > 0) window.lastNonZeroVolume = v;
+  });
   window.setPlayMode = function (mode) {
     var p = P(); if (!p) return;
     var m = String(mode || '');
@@ -183,7 +191,7 @@
   window.writeSpecialLikedSongRefs = function (refs) {
     favorites = (refs || []).slice();
     if (S() && S().config) S().config.favorites = favorites.slice();
-    if (bridge) window.mpro.invoke('config:set', { favorites: favorites.slice() });
+    if (bridge) window.mpro.invoke('config:set', { favorites: favorites.slice() }).catch(function () {});
   };
   window.toggleLikeSong = function (song) {
     var id = songId(song); if (!id) return false;
@@ -192,7 +200,7 @@
     if (i >= 0) list.splice(i, 1); else list.push(id);
     if (S() && S().config) S().config.favorites = list.slice();
     if (bridge) {
-      window.mpro.invoke('fav:toggle', id);
+      window.mpro.invoke('fav:toggle', id).catch(function () {});
       // 必须走 writeSpecialLikedSongRefs(被宿主 observeMutation 包装):
       // 只有它会递增 favoritesRevision,否则宿主的 state 缓存永不失效,Folia 红心会回弹
       if (typeof window.writeSpecialLikedSongRefs === 'function') window.writeSpecialLikedSongRefs(list.slice());
@@ -218,15 +226,28 @@
     });
   };
   window.writeLocalPlaylists = function () { /* 各操作已即时持久化 */ };
-  window.createLocalPlaylist = function (name, songs) {
+  // async 返回真实结果:此前 create 返回 id:null 占位(宿主对它的重命名/删除/添加全失败,
+  // pl:create 失败还静默)、rename 返回 undefined(宿主 907 行判返回值恒假 → 每次弹
+  // "请输入歌单名称"错误,而主进程实际已改名)。宿主侧调用点已同步 await。
+  window.createLocalPlaylist = async function (name, songs) {
     if (!bridge) return null;
+    // 空名校验前置:pl:create 对空名会静默建"未命名歌单",宿主契约要求返回 null → INVALID_NAME
+    if (!String(name || '').trim()) return null;
     var ids = (songs || []).map(function (s2) { return s2.__trackId; }).filter(Boolean);
-    var pl = null;
-    window.mpro.invoke('pl:create', name, ids).then(function (created) { pl = created; });
-    return { id: null, name: name, songRefs: songs || [] }; // 同步返回占位;Folia 会重新拉取列表
+    try {
+      var created = await window.mpro.invoke('pl:create', name, ids);
+      if (!created || !created.id) return null;
+      return { id: 'local-playlist:' + created.id, name: created.name || name, songRefs: songs || [] };
+    } catch (e) { return null; }
   };
-  window.renameLocalPlaylist = function (id, name) { if (bridge) window.mpro.invoke('pl:rename', rawPlaylistId(id), name); };
-  window.deleteLocalPlaylist = function (id) { if (bridge) window.mpro.invoke('pl:remove', rawPlaylistId(id)); };
+  window.renameLocalPlaylist = async function (id, name) {
+    if (!bridge) return false;
+    try { await window.mpro.invoke('pl:rename', rawPlaylistId(id), name); return true; } catch (e) { return false; }
+  };
+  window.deleteLocalPlaylist = async function (id) {
+    if (!bridge) return false;
+    try { await window.mpro.invoke('pl:remove', rawPlaylistId(id)); return true; } catch (e) { return false; }
+  };
   window.localPlaylistById = function (id) {
     var pl = findPlaylist(id);
     if (!pl) return null;

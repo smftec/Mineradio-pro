@@ -82,16 +82,25 @@ export async function createMainWindow() {
   }
   const win = new BrowserWindow(opts);
   if (saved.maximized) win.maximize();
-  // 主窗经本地 HTTP 服务加载(Folia 同源 iframe 集成前提);服务未就绪时回退 loadFile
+  // 主窗经本地 HTTP 服务加载(Folia 同源 iframe 集成前提);服务未就绪时回退 loadFile。
+  // 加载失败必须兜底 show:ready-to-show 不触发时窗口永久隐藏(show:false)
   let loaded = false;
   try {
     const { getServerOrigin } = await import('./server.js');
     const origin = getServerOrigin();
     if (origin) { await win.loadURL(origin + '/index.html'); loaded = true; }
   } catch { /* fallback below */ }
-  if (!loaded) win.loadFile(join(__dirname, '..', '..', 'public', 'index.html'));
+  const forceShow = setTimeout(() => { try { if (!win.isVisible()) win.show(); } catch { /* ignore */ } }, 5000);
+  if (!loaded) {
+    try { await win.loadFile(join(__dirname, '..', '..', 'public', 'index.html')); }
+    catch (e) {
+      console.error('[window] loadFile failed:', e.message);
+      clearTimeout(forceShow);
+      try { win.show(); } catch { /* ignore */ }
+    }
+  }
   forwardConsole(win);
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => { clearTimeout(forceShow); win.show(); });
   // 记忆主窗 bounds(防抖;最大化时只记 flag,普通态记实际 bounds)
   let boundsTimer = null;
   const saveBounds = () => {

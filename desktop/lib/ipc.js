@@ -275,16 +275,22 @@ export function registerIpc() {
       if (!buf.length) return { ok: false, reason: '录制内容为空' };
       const safe = String(filename).replace(/[\\/:*?"<>|]/g, '_');
       const dir = app.getPath('downloads');
-      let path = join(dir, safe);
-      // 同名不静默覆盖:追加序号
-      if (existsSync(path)) {
-        const dot = safe.lastIndexOf('.');
-        const stem = dot > 0 ? safe.slice(0, dot) : safe;
-        const ext = dot > 0 ? safe.slice(dot) : '';
-        for (let n = 2; existsSync(path); n++) path = join(dir, `${stem}(${n})${ext}`);
+      const dot = safe.lastIndexOf('.');
+      const stem = dot > 0 ? safe.slice(0, dot) : safe;
+      const ext = dot > 0 ? safe.slice(dot) : '';
+      // 同名不静默覆盖:existsSync→write 之间另一渲染端可抢占同一名字(主窗+迷你窗
+      // 并发导出),wx 原子创建失败即递增序号重试
+      let path;
+      for (let n = 1; ; n++) {
+        path = n === 1 ? join(dir, safe) : join(dir, `${stem}(${n})${ext}`);
+        try {
+          // 异步写:录屏可达数百 MB,同步 writeFileSync 会冻结主进程数秒到数十秒(所有窗口/IPC 停摆)
+          await writeFile(path, buf, { flag: 'wx' });
+          break;
+        } catch (e) {
+          if (e.code !== 'EEXIST') throw e;
+        }
       }
-      // 异步写:录屏可达数百 MB,同步 writeFileSync 会冻结主进程数秒到数十秒(所有窗口/IPC 停摆)
-      await writeFile(path, buf);
       return { ok: true, path };
     } catch (e) {
       return { ok: false, reason: e.message };
@@ -305,6 +311,24 @@ export function registerIpc() {
         return { ok: false, reason: '无效的专辑名' };
       }
       if (typeof srcPath !== 'string' || !srcPath) return { ok: false, reason: '未选择图片' };
+      const { openSync, readSync, closeSync } = await import('node:fs');
+      // 魔数校验:cover 目录在 mpro:// 白名单内,任意文件复制进来即构成"受限任意文件读"
+      const head = Buffer.alloc(12);
+      let fd = -1;
+      try {
+        fd = openSync(srcPath, 'r');
+        readSync(fd, head, 0, 12, 0);
+      } catch (e) {
+        return { ok: false, reason: '无法读取所选文件' };
+      } finally {
+        if (fd >= 0) closeSync(fd);
+      }
+      const isJpeg = head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+      const isPng = head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47;
+      const isWebp = head.toString('ascii', 0, 4) === 'RIFF' && head.toString('ascii', 8, 12) === 'WEBP';
+      if (!isJpeg && !isPng && !isWebp) {
+        return { ok: false, reason: '所选文件不是有效的图片(JPEG/PNG/WEBP)' };
+      }
       const { copyFileSync } = await import('node:fs');
       const { getCoverDir } = await import('./metadata.js');
       const dir = getCoverDir();
@@ -318,9 +342,10 @@ export function registerIpc() {
       cfg.customCovers ||= {};
       cfg.customCovers[albumKey] = dest;
       getStore('config').scheduleSave();
-      // 同步更新内存中的曲目 cover 字段(同专辑全部)
+      // 同步更新内存中的曲目 cover 字段(同专辑全部);旧 thumb 属于原封面,一并清掉,
+      // 否则下一次 library:changed 广播会把"新 cover + 旧 thumb"的错图推回渲染端
       for (const [, t] of library.allTracks().entries()) {
-        if ((t.album || '未知专辑') === albumKey) t.cover = dest;
+        if ((t.album || '未知专辑') === albumKey) { t.cover = dest; t.thumb = ''; }
       }
       return { ok: true, path: dest };
     } catch (e) { return { ok: false, reason: e.message }; }
@@ -393,9 +418,25 @@ export function registerIpc() {
   });
   ipcMain.on('dl:config', (_e, patch) => {
     const dl = getStore('config').data.desktopLyrics;
+    // 键白名单 + 类型钳制:此前任意键任意类型写入持久配置(fontSize:'abc' → NaN 样式)
+    const ALLOWED_DL = {
+      visible: (v) => !!v,
+      locked: (v) => !!v,
+      fontSize: (v) => Math.max(16, Math.min(72, Math.round(Number(v) || 34))),
+      dualLine: (v) => !!v,
+      color: (v) => (typeof v === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(v) ? v : undefined),
+      opacity: (v) => Math.max(0.2, Math.min(1, Number(v) || 0.92)),
+      x: (v) => Math.round(Number(v)) || 0,
+      y: (v) => Math.round(Number(v)) || 0,
+      w: (v) => Math.max(320, Math.round(Number(v)) || 900),
+      h: (v) => Math.max(80, Math.round(Number(v)) || 170),
+    };
     for (const [k, v] of Object.entries(patch || {})) {
       if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-      dl[k] = v;
+      const clamp = ALLOWED_DL[k];
+      if (!clamp) continue;
+      const nv = clamp(v);
+      if (nv !== undefined) dl[k] = nv;
     }
     getStore('config').scheduleSave();
     broadcast('dl:configChanged', dl);

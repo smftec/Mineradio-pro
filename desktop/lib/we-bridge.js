@@ -70,8 +70,9 @@ export function exportToWallpaperEngine(mode = 'nebula', params = {}) {
   // 参数内插进生成的 HTML/JS:强制数字化 + 白名单结构,外部 JSON(预设导入)不得注入代码
   const intensity = Math.max(0.2, Math.min(2.5, Number(params.intensity) || 1));
   const speed = Math.max(0.1, Math.min(4, Number(params.speed) || 1));
+  // 颜色分量钳制 0~1:uniform3f 传 255 会整屏爆白
   const colorLit = (c) => (Array.isArray(c) && c.length === 3 && c.every((x) => typeof x === 'number' && Number.isFinite(x)))
-    ? JSON.stringify(c) : 'null';
+    ? JSON.stringify(c.map((x) => Math.min(1, Math.max(0, x)))) : 'null';
   const c1 = colorLit(params.c1);
   const c2 = colorLit(params.c2);
 
@@ -214,8 +215,12 @@ let _last = performance.now();
 `;
   writeFileSync(join(projDir, 'mini-engine.js'), mini);
 
-  // index.html 引入 mini-engine(shaders.js 之后)
+  // index.html 引入 mini-engine(shaders.js 之后)。replace 依赖模板精确字符串,
+  // 模板一旦改动落空 → mini-engine 静默不加载(WE 壁纸黑屏)却仍返回 ok,必须校验
   const html2 = html.replace('</script>\n<script>\n// Wallpaper Engine', '</script>\n<script src="mini-engine.js"></script>\n<script>\n// Wallpaper Engine');
+  if (html2 === html) {
+    return { ok: false, reason: '生成模板校验失败(index.html 未能注入 mini-engine.js)' };
+  }
   writeFileSync(join(projDir, 'index.html'), html2);
 
   return { ok: true, path: projDir };

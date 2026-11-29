@@ -351,18 +351,26 @@ async function bindSettings(root, state) {
   root.querySelector('#set-add-files').addEventListener('click', () => state.addFilesFlow());
   root.querySelector('#set-rescan').addEventListener('click', async () => {
     toast('开始重新扫描…');
-    const r = await api.invoke('lib:rescan');
-    if (r && r.ok === false) {
-      toast(r.reason === 'busy' ? '正在扫描中,请稍后再试' : `扫描失败:${r.reason || '未知原因'}`, 4000);
-      return;
+    try {
+      const r = await api.invoke('lib:rescan');
+      if (r && r.ok === false) {
+        toast(r.reason === 'busy' ? '正在扫描中,请稍后再试' : `扫描失败:${r.reason || '未知原因'}`, 4000);
+        return;
+      }
+      toast(`扫描完成,新增 ${r?.added ?? 0} 首${r?.unsupported ? `,${r.unsupported} 个暂不支持的文件` : ''}`);
+    } catch (e) {
+      toast('扫描失败:' + (e?.message || e), 4000);
     }
-    toast(`扫描完成,新增 ${r?.added ?? 0} 首${r?.unsupported ? `,${r.unsupported} 个暂不支持的文件` : ''}`);
   });
   root.querySelectorAll('[data-rm]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      await api.invoke('lib:removeFolder', btn.dataset.rm);
-      toast('已移除该文件夹');
-      state.reloadLibrary();
+      try {
+        await api.invoke('lib:removeFolder', btn.dataset.rm);
+        toast('已移除该文件夹');
+        state.reloadLibrary();
+      } catch (e) {
+        toast('移除失败:' + (e?.message || e), 4000);
+      }
     });
   });
 
@@ -410,16 +418,24 @@ async function bindSettings(root, state) {
 
   // ffmpeg 路径
   root.querySelector('#set-ffmpeg-save').addEventListener('click', async () => {
-    await api.invoke('config:set', { ffmpegPath: root.querySelector('#set-ffmpeg').value.trim() });
-    toast('ffmpeg 路径已保存');
+    try {
+      await api.invoke('config:set', { ffmpegPath: root.querySelector('#set-ffmpeg').value.trim() });
+      toast('ffmpeg 路径已保存');
+    } catch (e) {
+      toast('保存失败:' + (e?.message || e), 4000);
+    }
   });
   root.querySelector('#set-ffmpeg-check').addEventListener('click', async () => {
-    await api.invoke('config:set', { ffmpegPath: root.querySelector('#set-ffmpeg').value.trim() });
-    const r = await api.invoke('app:checkFfmpeg');
     const box = root.querySelector('#ffmpeg-status');
-    box.innerHTML = r.found
-      ? `<span style="color:#4ade80">✓ 检测到 ffmpeg(${esc(r.path)})</span>`
-      : '<span style="color:var(--danger)">✕ 未检测到 ffmpeg — APE 播放需要安装 ffmpeg.org</span>';
+    try {
+      await api.invoke('config:set', { ffmpegPath: root.querySelector('#set-ffmpeg').value.trim() });
+      const r = await api.invoke('app:checkFfmpeg');
+      box.innerHTML = r.found
+        ? `<span style="color:#4ade80">✓ 检测到 ffmpeg(${esc(r.path)})</span>`
+        : '<span style="color:var(--danger)">✕ 未检测到 ffmpeg — APE 播放需要安装 ffmpeg.org</span>';
+    } catch (e) {
+      box.innerHTML = `<span style="color:var(--danger)">✕ 检测失败:${esc(e?.message || e)}</span>`;
+    }
   });
 
   // 动态桌面壁纸
@@ -568,8 +584,13 @@ async function bindSettings(root, state) {
 
   // 全局媒体键
   root.querySelector('#set-media-keys').addEventListener('change', async (e) => {
-    await api.invoke('shortcuts:setMediaKeys', e.target.checked);
-    toast(e.target.checked ? '全局媒体键已开启' : '全局媒体键已关闭');
+    try {
+      await api.invoke('shortcuts:setMediaKeys', e.target.checked);
+      toast(e.target.checked ? '全局媒体键已开启' : '全局媒体键已关闭');
+    } catch (err) {
+      toast('设置失败:' + (err?.message || err), 4000);
+      e.target.checked = !e.target.checked;
+    }
   });
 
   // 歌词翻译
@@ -614,16 +635,24 @@ async function bindSettings(root, state) {
 
   // 备份与恢复
   root.querySelector('#btn-backup-export').addEventListener('click', async () => {
-    const path = await api.invoke('backup:export');
-    if (path) toast(`备份已导出:${path}`, 5000);
+    try {
+      const path = await api.invoke('backup:export');
+      if (path) toast(`备份已导出:${path}`, 5000);
+    } catch (e) {
+      toast('备份导出失败:' + (e?.message || e), 5000);
+    }
   });
   root.querySelector('#btn-backup-import').addEventListener('click', async () => {
-    const r = await api.invoke('backup:import');
-    if (r && r.ok) {
-      toast('备份恢复完成,应用即将重启…', 3000);
-      setTimeout(() => api.invoke('backup:relaunch'), 1500);
-    } else if (r && r.reason && r.reason !== 'canceled') {
-      toast(`恢复失败:${r.reason}`, 5000);
+    try {
+      const r = await api.invoke('backup:import');
+      if (r && r.ok) {
+        toast('备份恢复完成,应用即将重启…', 3000);
+        setTimeout(() => api.invoke('backup:relaunch'), 1500);
+      } else if (r && r.reason && r.reason !== 'canceled') {
+        toast(`恢复失败:${r.reason}`, 5000);
+      }
+    } catch (e) {
+      toast('恢复失败:' + (e?.message || e), 5000);
     }
   });
 

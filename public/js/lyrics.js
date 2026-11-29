@@ -55,18 +55,26 @@ function findIndex(pos) {
   return idx;
 }
 
+// 逐字行渲染:仅在词边界跨越时重建 DOM(此前每 tick 整行 innerHTML 重建,
+// 逐字行 4-10Hz 全量重写 spans;记录已唱词数,数量不变直接跳过)
 function renderLine(el, line, pos, active) {
-  if (!line) { el.textContent = ''; el.classList.remove('idle'); return; }
+  if (!line) { el.textContent = ''; el.classList.remove('idle'); el.dataset.words = ''; return; }
   el.classList.remove('idle');
   if (active && line.words && line.words.length) {
-    // 逐字高亮:已唱部分白色
-    el.innerHTML = line.words
-      .map((w) => `<span class="${pos >= w.t0 ? 'done' : ''}">${esc(w.text)}</span>`)
-      .join('');
+    const doneCount = line.words.filter((w) => pos >= w.t0).length;
+    if (el.dataset.words !== String(doneCount) || el.dataset.line !== String(line.time)) {
+      el.dataset.words = String(doneCount);
+      el.dataset.line = String(line.time);
+      el.innerHTML = line.words
+        .map((w, i) => `<span class="${i < doneCount ? 'done' : ''}">${esc(w.text)}</span>`)
+        .join('');
+    }
   } else if (active) {
     el.textContent = line.text || '♪';
+    el.dataset.words = '';
   } else {
     el.textContent = line.text || '';
+    el.dataset.words = '';
   }
 }
 
@@ -122,8 +130,18 @@ $('t-close').addEventListener('click', () => api.send('dl:hide'));
 $('t-bigger').addEventListener('click', () => api.send('dl:config', { fontSize: Math.min(72, cfg.fontSize + 4) }));
 $('t-smaller').addEventListener('click', () => api.send('dl:config', { fontSize: Math.max(16, cfg.fontSize - 4) }));
 $('t-dual').addEventListener('click', () => api.send('dl:config', { dualLine: !cfg.dualLine }));
-// 滚轮调字号(悬停在歌词上直接滚,免找按钮)
+// 滚轮调字号(悬停在歌词上直接滚,免找按钮);150ms 节流:快速滚动时的
+// 每格 IPC → 主进程 scheduleSave + 全端广播不再形成风暴
+let wheelTimer = null;
+let pendingSize = null;
 window.addEventListener('wheel', (e) => {
-  const next = Math.max(16, Math.min(72, cfg.fontSize + (e.deltaY < 0 ? 2 : -2)));
-  if (next !== cfg.fontSize) api.send('dl:config', { fontSize: next });
+  pendingSize = Math.max(16, Math.min(72, (pendingSize ?? cfg.fontSize) + (e.deltaY < 0 ? 2 : -2)));
+  if (wheelTimer) return;
+  wheelTimer = setTimeout(() => {
+    wheelTimer = null;
+    if (pendingSize != null && pendingSize !== cfg.fontSize) {
+      api.send('dl:config', { fontSize: pendingSize });
+      pendingSize = null;
+    }
+  }, 150);
 }, { passive: true });
