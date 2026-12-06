@@ -19,19 +19,39 @@ const MIME = {
   '.vtt': 'text/vtt', '.bin': 'application/octet-stream',
 };
 
+// 解码后的路径里凡以 ".." 开头的段一律拒绝:Win32 会剥离段尾的点和空格,
+// ".. " 这类段 normalize 不认为是父目录、前缀校验也拦不住,文件系统却按 ".." 解析
 function safeJoin(root, urlPath) {
-  const clean = normalize(decodeURIComponent(urlPath)).replace(/^(\.\.[/\\])+/, '');
-  return join(root, clean);
+  let dec;
+  try { dec = decodeURIComponent(urlPath); } catch { return null; }
+  if (dec.split(/[/\\]/).some((s) => /^\.\.[ .]*$/.test(s))) return null;
+  return join(root, normalize(dec).replace(/^(\.\.[/\\])+/, ''));
 }
 
-export function startServer(publicRoot) {
+// 默认固定端口(避开 Windows 临时端口段 49152-65535)。localStorage 以 origin(含端口)
+// 为键:端口每次随机 → origin 每次不同 → 界面模式/Folia 视觉状态等持久化数据每次启动清零
+// (此前 listen(0) 导致"恢复上次界面选择"自始不生效)。首选上次端口,其次默认端口,
+// 都被占用才回退随机端口,由调用方把新端口写回 config
+export const DEFAULT_PORT = 47803;
+
+const listenOn = (srv, p) => new Promise((resolve, reject) => {
+  const onErr = (e) => { srv.removeListener('listening', onOk); reject(e); };
+  const onOk = () => { srv.removeListener('error', onErr); resolve(); };
+  // 监听失败(EMFILE/端口被占/套接字异常)必须 reject,否则 await startServer
+  // 永不结算,whenReady 链停在第一句 —— 窗口永不创建且零反馈
+  srv.once('error', onErr);
+  srv.once('listening', onOk);
+  srv.listen(p, '127.0.0.1');
+});
+
+export function startServer(publicRoot, preferredPort = 0) {
   if (server) {
     return new Promise((resolve) => {
       if (port) resolve({ port, origin: `http://127.0.0.1:${port}` });
       else server.once('listening', () => resolve({ port: server.address().port, origin: `http://127.0.0.1:${server.address().port}` }));
     });
   }
-  server = http.createServer((req, res) => {
+  const handler = (req, res) => {
     try {
       // Host 校验:仅接受本机来源,DNS rebinding / 跨站探测直接拒绝
       const host = String(req.headers.host || '');
@@ -68,8 +88,8 @@ export function startServer(publicRoot) {
       // 根 → index.html
       if (pathname === '/') pathname = '/index.html';
       const file = safeJoin(publicRoot, pathname);
-      // 前缀必须带分隔符 + 拒绝 null 字节
-      if (!file.toLowerCase().startsWith(publicRoot.toLowerCase() + '\\')
+      // 前缀必须带分隔符 + 拒绝 null 字节 + 穿越段(safeJoin 返回 null)
+      if (!file || !file.toLowerCase().startsWith(publicRoot.toLowerCase() + '\\')
         || file.includes('\u0000')) {
         res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('not found'); return;
       }
@@ -89,18 +109,26 @@ export function startServer(publicRoot) {
     } catch (e) {
       try { res.writeHead(500); res.end('error'); } catch { /* ignore */ }
     }
-  });
-  server.on('error', (e) => console.error('[server]', e.message));
-  return new Promise((resolve, reject) => {
-    // 监听失败(EMFILE/套接字异常等低概率)必须 reject,否则 await startServer
-    // 永不结算,whenReady 链停在第一句 —— 窗口永不创建且零反馈
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      port = server.address().port;
-      console.log('[server] listening on http://127.0.0.1:' + port);
-      resolve({ port, origin: `http://127.0.0.1:${port}` });
-    });
-  });
+  };
+  const make = () => {
+    const s = http.createServer(handler);
+    s.on('error', (e) => console.error('[server]', e.message));
+    return s;
+  };
+  server = make();
+  return (async () => {
+    const ok = (p) => Number.isInteger(p) && p > 1024 && p < 65536;
+    const cands = [...new Set([preferredPort, DEFAULT_PORT].filter(ok))];
+    let bound = false;
+    for (const p of cands) {
+      try { await listenOn(server, p); bound = true; break; }
+      catch { server = make(); /* 端口被占/被系统保留:换新实例试下一个 */ }
+    }
+    if (!bound) await listenOn(server, 0); // 随机端口兜底;再失败向上抛出由启动流程兜底
+    port = server.address().port;
+    console.log('[server] listening on http://127.0.0.1:' + port);
+    return { port, origin: `http://127.0.0.1:${port}` };
+  })();
 }
 
 export function getServerOrigin() {

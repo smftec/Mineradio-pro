@@ -1,5 +1,5 @@
 // 设置视图:外观 / 播放 / 音频 / 曲库 / 桌面歌词 / 软件更新 / 关于
-import { api, esc, toast, appInfo } from './api.js';
+import { api, esc, toast, appInfo, confirmDialog } from './api.js';
 import { SHADER_IDS, setVisualParams } from './visual-modes.js';
 import { applyDprCap } from './webgl-engine.js';
 
@@ -354,9 +354,11 @@ async function bindSettings(root, state) {
     try {
       const r = await api.invoke('lib:rescan');
       if (r && r.ok === false) {
-        toast(r.reason === 'busy' ? '正在扫描中,请稍后再试' : `扫描失败:${r.reason || '未知原因'}`, 4000);
+        toast(`扫描失败:${r.reason || '未知原因'}`, 4000);
         return;
       }
+      // 扫描进行中时请求会排队接续(此前主进程返回 busy 却照样在稍后执行,提示"请稍后再试"是误导)
+      if (r?.queued) { toast('已有扫描在进行,本次已加入队列,稍后自动开始', 4000); return; }
       toast(`扫描完成,新增 ${r?.added ?? 0} 首${r?.unsupported ? `,${r.unsupported} 个暂不支持的文件` : ''}`);
     } catch (e) {
       toast('扫描失败:' + (e?.message || e), 4000);
@@ -364,8 +366,17 @@ async function bindSettings(root, state) {
   });
   root.querySelectorAll('[data-rm]').forEach((btn) => {
     btn.addEventListener('click', async () => {
+      // 移除文件夹会连同其下曲目一起清出曲库(文件不删),误触代价高:先确认
+      const folder = btn.dataset.rm;
+      const ok = await confirmDialog({
+        title: '移除曲库文件夹',
+        message: `确定把「${esc(folder)}」移出曲库?其中的曲目将从列表消失(音频文件不会被删除),重新添加文件夹即可恢复。`,
+        okText: '移除',
+      });
+      if (!ok) return;
       try {
-        await api.invoke('lib:removeFolder', btn.dataset.rm);
+        const r = await api.invoke('lib:removeFolder', folder);
+        if (r && r.ok === false) { toast('移除失败:' + (r.reason || '未知原因'), 4000); return; }
         toast('已移除该文件夹');
         state.reloadLibrary();
       } catch (e) {
@@ -656,17 +667,18 @@ async function bindSettings(root, state) {
     }
   });
 
-  // 更新设置
+  // 更新设置。config:set 是深合并,只发改动的键:展开启动快照 cfg.update 回写会把主进程
+  // 刚写入的 skippedVersion(跳过此版本)等字段用旧值盖掉
   root.querySelector('#set-auto-check').addEventListener('change', (e) => {
-    api.invoke('config:set', { update: { ...cfg.update, autoCheck: e.target.checked } });
+    api.invoke('config:set', { update: { autoCheck: e.target.checked } });
   });
   root.querySelector('#set-save-url').addEventListener('click', () => {
     const url = root.querySelector('#set-custom-url').value.trim();
-    api.invoke('config:set', { update: { ...cfg.update, customUrl: url } });
+    api.invoke('config:set', { update: { customUrl: url } });
     toast(url ? '自定义更新源已保存' : '已恢复使用默认 GitHub 更新源');
   });
   root.querySelector('#set-mirror').addEventListener('change', (e) => {
-    api.invoke('config:set', { update: { ...cfg.update, mirror: e.target.value } });
+    api.invoke('config:set', { update: { mirror: e.target.value } });
     toast('下载加速策略已保存');
   });
   root.querySelector('#btn-check-update').addEventListener('click', () => state.checkUpdate());

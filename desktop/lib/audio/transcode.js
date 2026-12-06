@@ -117,60 +117,77 @@ function pruneCache() {
 // worker 不可用(极端环境/asar 限制)时回退到主进程内联解码,功能不劣化
 let dsfWorker = null;
 let dsfJobSeq = 0;
+let dsfWorkerBroken = false; // worker 加载失败/崩溃后置位:后续请求直接走内联回退
+const dsfJobs = new Map(); // jobId → settle:worker 被 terminate 时把挂起任务全部结算
 
-function killDsfWorker() {
-  if (dsfWorker) {
-    try { dsfWorker.terminate(); } catch { /* ignore */ }
+function killDsfWorker(reason = new Error('DSF 解码线程异常')) {
+  const w = dsfWorker;
+  dsfWorker = null;
+  if (w) { try { w.terminate(); } catch { /* ignore */ } }
+  // 挂起任务必须在此结算:此前只置空引用,任务级 onErr 见引用为空直接 return,
+  // 每个请求都要干等到自己的 180s 超时;被 terminate 连带的其他任务更是永远无人 reject
+  reason.workerFail = !reason.timeout;
+  for (const job of [...dsfJobs.values()]) job.settle(false, reason);
+}
+
+function getDsfWorker() {
+  if (dsfWorkerBroken) return null;
+  if (dsfWorker) return dsfWorker;
+  try {
+    const w = new Worker(join(__dirname, 'dsf-worker.js'));
+    dsfWorker = w;
+    w.on('error', (e) => killDsfWorker(new Error('DSF 解码线程异常: ' + (e?.message || 'unknown'))));
+    w.on('exit', (code) => { if (dsfWorker === w) killDsfWorker(new Error('DSF 解码线程已退出: ' + code)); });
+    return w;
+  } catch {
     dsfWorker = null;
+    return null;
   }
 }
 
 function decodeDsf(filePath, tmpPath) {
   return new Promise((resolve, reject) => {
-    if (!dsfWorker) {
-      try {
-        dsfWorker = new Worker(join(__dirname, 'dsf-worker.js'));
-        dsfWorker.on('error', () => killDsfWorker()); // worker 崩溃后下次重建
-      } catch { dsfWorker = null; }
-    }
-    if (!dsfWorker) {
-      // 回退:主进程内联(功能不劣化,大文件会有短暂冻结)
+    // 回退:主进程内联(功能不劣化,大文件会有短暂冻结)
+    const inline = () => {
       try {
         if (statSync(filePath).size > DSF_SIZE_LIMIT) throw new Error('DSD 文件过大(超过 512MB),暂不支持转码播放');
         const wav = dsfToWav(readFileSync(filePath));
         writeFileSync(tmpPath, wav);
         resolve(wav.length);
       } catch (e) { reject(e); }
-      return;
-    }
+    };
+    const w = getDsfWorker();
+    if (!w) { inline(); return; }
     // jobId 配对:worker 协议无序,超时/出错 terminate 后残留响应不得被下一个请求消费
     const jobId = ++dsfJobSeq;
+    let done = false;
+    const finish = (ok, val) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      dsfJobs.delete(jobId);
+      w.removeListener('message', onMsg);
+      // worker 加载失败/崩溃(非超时、非解码本身报错):本次回退内联,之后不再尝试 worker
+      if (!ok && val?.workerFail) { dsfWorkerBroken = true; inline(); return; }
+      ok ? resolve(val) : reject(val);
+    };
     const timer = setTimeout(() => {
       // 超时的 worker 继续解码会占用线程与数百 MB 内存,且 FIFO 配对会让下一个请求错配
-      killDsfWorker();
-      reject(new Error('DSF 解码超时'));
+      const e = new Error('DSF 解码超时');
+      e.timeout = true;
+      killDsfWorker(e);
     }, 180000);
-    const cleanup = () => {
-      clearTimeout(timer);
-      if (dsfWorker) {
-        dsfWorker.removeListener('message', onMsg);
-        dsfWorker.removeListener('error', onErr);
-      }
-    };
     const onMsg = (m) => {
       if (m?.jobId !== jobId) return; // 旧任务迟到响应:丢弃
-      cleanup();
-      m.ok ? resolve(m.size) : reject(new Error(m.error));
+      finish(!!m.ok, m.ok ? m.size : new Error(m.error));
     };
-    const onErr = (e) => {
-      if (!dsfWorker) return; // 已被超时路径 terminate
-      cleanup();
-      killDsfWorker();
-      reject(e);
-    };
-    dsfWorker.on('message', onMsg);
-    dsfWorker.on('error', onErr);
-    dsfWorker.postMessage({ jobId, filePath, tmpPath, sizeLimit: DSF_SIZE_LIMIT });
+    dsfJobs.set(jobId, { settle: finish });
+    w.on('message', onMsg);
+    try {
+      w.postMessage({ jobId, filePath, tmpPath, sizeLimit: DSF_SIZE_LIMIT });
+    } catch (e) {
+      finish(false, e); // 残留定时器若不清理,180s 后会误杀将来新建的 worker
+    }
   });
 }
 

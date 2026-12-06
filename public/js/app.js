@@ -1,7 +1,7 @@
 // 主窗口入口:状态 + 路由 + 播放条 + 公共交互
-import { api, appInfo, coverUrl, thumbUrl, fmtTime, esc, toast } from './api.js';
+import { api, appInfo, coverUrl, thumbUrl, fmtTime, esc, toast, confirmDialog } from './api.js';
 import { player } from './player.js';
-import { renderView, renderHome, renderRecordWall, bindTable, bindDragReorder, bindDragRows, EQ_BARS, trackTable, ACTIONS_PLAY_ALL, setupIncrementalList, registerIncrementalRows, PAGE_SIZE, invalidateSortCache } from './views.js';
+import { renderView, renderHome, renderRecordWall, bindTable, bindDragReorder, bindDragRows, EQ_BARS, trackTable, ACTIONS_PLAY_ALL, setupIncrementalList, registerIncrementalRows, PAGE_SIZE, invalidateSortCache, updateHomeHero } from './views.js';
 import { setVisualParams } from './visual-modes.js';
 import { registerSpectrum } from './visualizer.js';
 import { applyDprCap } from './webgl-engine.js';
@@ -27,6 +27,10 @@ const state = {
 
   navigate(view, params = null) {
     if (view === '__playlists') return this.navigate('playlists');
+    // 导航键 = 视图 + 参数。同键重入(歌单重命名后刷新等)不算切换:不重置滚动、不重放过渡
+    const navKey = JSON.stringify([view, params]);
+    const changed = navKey !== this._navKey;
+    this._navKey = navKey;
     this.view = view;
     this.params = params;
     // 取消挂起的搜索防抖:键入后 150ms 内点击导航,防抖回调会把用户强行拽回曲库
@@ -36,11 +40,33 @@ const state = {
       n.classList.toggle('active', n.dataset.view === view);
     });
     if (isLyricsOpen()) closeLyricsView();
-    this.render();
+    this.render(changed);
+    if (!changed) return;
+    // #content 是跨视图共用的滚动容器,不清零会把上一视图的滚动位置带过来
+    // (曲库滚到底再进设置,设置页停在底部;从网格进详情会跳过头部大图)
+    const content = document.getElementById('content');
+    if (content) content.scrollTop = 0;
+    // 切换过渡只在真正换视图/换参数时播放(此前每次 render() 都重放:搜索每敲一个
+    // 字符整页淡入 + 模糊,连续输入时发黏)
+    const root = document.getElementById('view-root');
+    root.classList.remove('view-anim');
+    void root.offsetWidth; // 重新触发动画
+    root.classList.add('view-anim');
+    // 最近播放 / 播放最多此前读的是启动快照:本次会话播过的歌要进这两个视图才看得到 → 进入时重拉
+    if (view === 'recent-played' || view === 'most-played') {
+      api.invoke('stats:all').then((s) => {
+        if (!s || this.view !== view || JSON.stringify(s) === JSON.stringify(this.stats)) return;
+        this.stats = s;
+        this.render();
+      }).catch(() => {});
+    }
   },
 
-  render() {
+  render(navChanged = false) {
     const root = document.getElementById('view-root');
+    // 供增量列表使用:是否换视图、上一轮已渲染的行数(同视图重渲染时保留已加载行数)
+    this._navChanged = !!navChanged;
+    this._prevRows = root.querySelectorAll('.track-body tr[data-id]').length;
     // 频谱注册随视图切换(home 有专用 canvas)
     if (this._homeUnreg) { this._homeUnreg(); this._homeUnreg = null; }
     // 离开设置页:摘除 scroll-spy(闭包持有整棵分离 DOM,且在其他视图滚动时持续空转)
@@ -69,11 +95,9 @@ const state = {
       renderView(root, this);
       $('pb-queue').classList.remove('active');
     }
-    // 页面切换过渡
     kbdIndex = -1;
+    // 过渡由 navigate() 只在切换视图时加回
     root.classList.remove('view-anim');
-    void root.offsetWidth; // 重新触发动画
-    root.classList.add('view-anim');
   },
 
   reloadStats: null,
@@ -121,7 +145,10 @@ function updatePlaybarTrack(t) {
   $('pb-title').textContent = t?.title || '未在播放';
   $('pb-artist').textContent = t ? `${t.artist}${t.album ? ' · ' + t.album : ''}` : '—';
   // 播放条展示位 58px:用 96px 缩略,不再解码全尺寸内嵌封面(常见 1000×1000)
-  $('pb-cover').src = thumbUrl(t) || './assets/default-cover.png';
+  const cover = $('pb-cover');
+  // #pb-cover 是常驻节点:回退标记不随换曲重置的话,连续两首封面加载失败时第二首不再回退
+  delete cover.dataset.fbDone;
+  cover.src = thumbUrl(t) || './assets/default-cover.png';
   // 同步"喜欢"按钮状态
   const isFav = !!t && !!state.config && (state.config.favorites || []).includes(t.id);
   const favBtn = $('pb-fav');
@@ -153,9 +180,19 @@ function updateMuteIcon() {
   $('pb-mute').classList.toggle('muted', muted);
 }
 
+// 静音/恢复:恢复到静音前的音量(此前固定回 0.8),播放条按钮与快捷键 M 共用
+let lastNonZeroVol = 0.8;
+function toggleMute() {
+  player.setVolume(player.volume > 0.001 ? 0 : (lastNonZeroVol || 0.8));
+}
+
 function updatePlayState() {
   const wasPlaying = lastPlayingState;
   lastPlayingState = player.playing;
+  if (player.volume > 0.001) lastNonZeroVol = player.volume;
+  // 音量条统一在此跟随:静音按钮 / 快捷键 / 迷你窗口 / Folia 改音量都经 state 事件到达,
+  // 此前只有拖动条与滚轮两条路径会写填充宽度(点静音后音量条停在原处)
+  $('pb-volfill').style.width = player.volume * 100 + '%';
   if (wasPlaying !== null && wasPlaying !== player.playing) {
     const btn = document.querySelector('.pb-playbtn');
     btn.classList.remove('pop');
@@ -237,9 +274,7 @@ function bindPlaybar() {
     else state.navigate('queue');
   });
 
-  $('pb-mute').addEventListener('click', () => {
-    player.setVolume(player.volume > 0 ? 0 : 0.8);
-  });
+  $('pb-mute').addEventListener('click', toggleMute);
   const volbar = $('pb-volbar');
   let volRect = null;
   const setVol = (e) => {
@@ -288,8 +323,9 @@ function bindPlaybar() {
     if (state.view === 'favorites') state.render();
   });
 
-  player.on('track', ({ track }) => updatePlaybarTrack(track));
-  player.on('state', () => { updatePlayState(); updateProgressUI(); });
+  // 首页 hero 随播放就地刷新(此前只在进入首页时求值一次,切歌后标题/封面/按钮全是旧的)
+  player.on('track', ({ track }) => { updatePlaybarTrack(track); if (state.view === 'home') updateHomeHero(state); });
+  player.on('state', () => { updatePlayState(); updateProgressUI(); if (state.view === 'home') updateHomeHero(state); });
   player.on('tick', () => updateProgressUI());
   player.on('queue', () => { if (state.view === 'queue') renderQueueView(document.getElementById('view-root')); });
   // 队列视图跟随播放:切歌后重渲染并让正在播放行滚入视野(nearest 只在不可见时滚动)
@@ -330,10 +366,16 @@ function bindChrome() {
     const on = !state.config.desktopLyrics.visible;
     api.send('dl:' + (on ? 'show' : 'hide'));
     state.updateDlBadge(on);
-    api.invoke('config:set', { desktopLyrics: { visible: on } });
+    // 回写快照:state.config 只在启动时赋值,不回写则再点一次算出的仍是 on,歌词关不掉
+    state.config.desktopLyrics.visible = on;
+    api.invoke('config:set', { desktopLyrics: { visible: on } }).catch(() => {});
   });
-  // 桌面歌词窗自关(dl:hide)等由主进程广播回来,徽章保持同步
-  api.on('dl:configChanged', (dl) => { if (dl && typeof dl.visible === 'boolean') state.updateDlBadge(dl.visible); });
+  // 桌面歌词窗自关(dl:hide)/设置页开关等由主进程广播回来:徽章与快照一起同步
+  api.on('dl:configChanged', (dl) => {
+    if (!dl || typeof dl.visible !== 'boolean') return;
+    state.updateDlBadge(dl.visible);
+    Object.assign(state.config.desktopLyrics, dl);
+  });
   $('nav-mini').addEventListener('click', () => api.send('mini:open'));
 
   // 更新徽标 → 设置页
@@ -352,10 +394,7 @@ function bindChrome() {
         if (state.view === 'library') state.render();
         return;
       }
-      state.filteredTracks = state.tracks.filter((t) =>
-        (t.title || '').toLowerCase().includes(q) ||
-        (t.artist || '').toLowerCase().includes(q) ||
-        (t.album || '').toLowerCase().includes(q));
+      state.filteredTracks = state.tracks.filter((t) => searchMatch(t, q));
       if (state.view !== 'library') {
         state.view = 'library';
         document.querySelectorAll('.nav-item[data-view]').forEach((n) => n.classList.toggle('active', n.dataset.view === 'library'));
@@ -372,10 +411,42 @@ function bindChrome() {
   };
   $('search-clear').addEventListener('click', () => { state.clearSearch(); search.focus(); });
   window.addEventListener('keydown', (e) => {
-    const tag = document.activeElement?.tagName;
-    const typing = tag === 'INPUT' || tag === 'TEXTAREA' || document.activeElement?.isContentEditable;
+    const el = document.activeElement;
+    const tag = el?.tagName;
+    // 文本输入上下文:按键归控件自己。select 的空格/方向键、role=textbox/combobox/listbox
+    // 的自定义控件此前不在守卫里 —— 焦点落在下拉框上按空格会切换播放、方向键被劫持
+    const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable
+      || !!el?.closest?.('[contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], [role="searchbox"], [role="listbox"]');
+    // 可被按键原生激活的控件(含自带 Enter/空格处理的 role=button,如侧栏歌单项):
+    // 空格/Enter 本来就是"点击",全局处理不得二次触发
+    const activatable = tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY'
+      || !!el?.closest?.('button, a, summary, [role="button"], [role="menuitem"], [role="tab"], [role="link"], [role="option"], [role="checkbox"], [role="radio"], [role="slider"], [role="switch"]');
     // Folia 界面激活时:全局快捷键让位给 Folia 自有处理(避免双触发)
     if (document.body.classList.contains('folia-interface-active')) return;
+    // 已被内层处理过的按键(弹窗输入框的 Esc 等)不再走全局
+    if (e.defaultPrevented) return;
+    // 右键菜单键盘导航:焦点在菜单项上时 ↑↓ 在项间循环、Enter/空格激活
+    if (el?.classList?.contains('ctx-item')) {
+      const its = [...$('ctx-menu').querySelectorAll('.ctx-item')];
+      const i = its.indexOf(el);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        its[(i + (e.key === 'ArrowDown' ? 1 : its.length - 1)) % its.length]?.focus();
+        return;
+      }
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.click(); return; }
+    }
+    // 菜单键 / Shift+F10:对当前键盘高亮(或焦点所在)的行打开右键菜单
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      const rows = [...document.querySelectorAll('#view-root tr[data-id]')];
+      const row = (kbdIndex >= 0 && rows[kbdIndex]) || el?.closest?.('tr[data-id]');
+      if (row) {
+        e.preventDefault();
+        ctxMenuAnchor = row;
+        row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+        return;
+      }
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       openCmdK();
@@ -383,9 +454,10 @@ function bindChrome() {
     }
     if (e.key === 'Escape') {
       const menuOpen = !$('ctx-menu').classList.contains('hidden');
-      if (menuOpen) { $('ctx-menu').classList.add('hidden'); return; }
+      if (menuOpen) { closeCtxMenu(true); return; }
       if (cmdkEl) { closeCmdK(); return; }
-      if (tag === 'INPUT') {
+      // 仅搜索框:弹窗(新建/重命名歌单)的输入框里按 Esc 只关弹窗,不顺手清空曲库搜索
+      if (el && el.id === 'search') {
         search.value = '';
         search.dispatchEvent(new Event('input'));
         search.blur();
@@ -403,19 +475,19 @@ function bindChrome() {
     }
     switch (e.key) {
       case ' ':
-        // 焦点在按钮上时空格本来就是点击,避免双重触发
-        if (tag !== 'BUTTON') {
+        // 焦点在可激活控件上时空格本来就是点击,避免双重触发
+        if (!activatable) {
           e.preventDefault();
           player.toggle();
         }
         break;
       case 'Enter':
-        // 同空格:焦点在按钮上时 Enter 本来就是点击,再触发行播放会双触发
-        if (tag !== 'BUTTON') kbdPlay();
+        // 同空格:焦点在可激活控件上时 Enter 本来就是点击,再触发行播放会双触发
+        if (!activatable) kbdPlay();
         break;
       case 'm': case 'M':
         e.preventDefault();
-        player.setVolume(player.volume > 0 ? 0 : 0.8);
+        toggleMute();
         break;
       case 'n': case 'N':
         e.preventDefault();
@@ -764,11 +836,23 @@ function renderQueueView(root) {
       ${upcomingHtml(0, PAGE_SIZE)}
     </tbody></table>
     ${upcoming.length > PAGE_SIZE ? '<div id="list-more" class="val" style="text-align:center;padding:12px;color:var(--faint)">滚动加载更多…</div>' : ''}`;
-  root.querySelector('#q-clear')?.addEventListener('click', () => {
+  const clearBtn = root.querySelector('#q-clear');
+  if (clearBtn) clearBtn.addEventListener('click', async () => {
+    // 待播 ≥ 2 首时先确认:一击清空几百首的队列不可撤销
+    if (upcoming.length >= 2) {
+      const ok = await confirmDialog({
+        title: '清空播放队列',
+        message: `确定移除队列中的 ${upcoming.length} 首待播曲目?正在播放的曲目会保留。`,
+        okText: '清空',
+      });
+      if (!ok || state.view !== 'queue') return;
+    }
     player.clearQueue({ keepCurrent: true });
     toast('已清空队列(保留当前曲目)');
   });
-  registerIncrementalRows(root, upcoming, upcomingHtml,
+  // 队列变更/切歌都会整表重建:按上一轮已加载的行数补齐,滚到第 250 行时移除一首或自动切歌
+  // 不会把已加载的行丢掉、滚动被钳回第一页末尾
+  registerIncrementalRows(root, state, upcoming, upcomingHtml,
     (nodes) => bindDragRows(nodes, (f, t, b) => player.moveInQueue(f, t, b)));
   if (player.queue.length > 1) bindDragReorder(root, (f, t, b) => player.moveInQueue(f, t, b));
 }
@@ -821,28 +905,52 @@ const MENU_ICONS = {
 
 // 菜单渲染 + 定位(防溢出:几十个歌单时按项数估算的高度会把 top 推成负值,
 // 且菜单无高度上限,底部歌单项永远点不到)
+// 右键菜单的打开者:键盘关闭(Esc / 选中项)时把焦点归还给它
+let ctxMenuOpener = null;
+let ctxMenuAnchor = null; // 键盘触发(菜单键 / Shift+F10)时的定位锚点:事件坐标为 0,0
+function closeCtxMenu(restoreFocus = false) {
+  $('ctx-menu').classList.add('hidden');
+  if (restoreFocus && ctxMenuOpener && ctxMenuOpener.isConnected && typeof ctxMenuOpener.focus === 'function') ctxMenuOpener.focus();
+  ctxMenuOpener = null;
+  ctxMenuAnchor = null;
+}
+
 function openCtxMenu(e, items) {
   const menu = $('ctx-menu');
   menu.innerHTML = items.map((it, i) =>
-    it.sep ? '<div class="ctx-sep"></div>' : `<div class="ctx-item" data-i="${i}"><svg viewBox="0 0 24 24" class="ico">${MENU_ICONS[it.icon] || ''}</svg>${esc(it.label)}</div>`).join('');
+    it.sep ? '<div class="ctx-sep"></div>' : `<div class="ctx-item" role="menuitem" tabindex="-1" data-i="${i}"><svg viewBox="0 0 24 24" class="ico">${MENU_ICONS[it.icon] || ''}</svg>${esc(it.label)}</div>`).join('');
   const mw = 200;
-  menu.style.left = Math.min(e.clientX, window.innerWidth - mw - 8) + 'px';
-  menu.style.top = e.clientY + 'px';
+  // 键盘触发(⋯ 按钮回车 / 菜单键)时事件坐标是 (0,0):改按锚点元素定位到它的右下角
+  let px = e.clientX;
+  let py = e.clientY;
+  const anchor = ctxMenuAnchor || document.activeElement;
+  if (px === 0 && py === 0 && anchor && typeof anchor.getBoundingClientRect === 'function') {
+    const r = anchor.getBoundingClientRect();
+    px = Math.max(8, r.right - mw);
+    py = r.bottom;
+  }
+  ctxMenuAnchor = null;
+  ctxMenuOpener = document.activeElement;
+  menu.style.left = Math.min(px, window.innerWidth - mw - 8) + 'px';
+  menu.style.top = py + 'px';
   menu.classList.remove('hidden');
   // 高度上限 + 内部滚动,放不下则向上翻转
   menu.style.maxHeight = (window.innerHeight - 16) + 'px';
   menu.style.overflowY = 'auto';
   const mh = menu.offsetHeight;
-  let top = e.clientY;
+  let top = py;
   if (top + mh > window.innerHeight - 8) top = Math.max(8, window.innerHeight - mh - 8);
   menu.style.top = top + 'px';
   menu.querySelectorAll('.ctx-item').forEach((el) => {
     el.addEventListener('click', () => {
       const it = items[+el.dataset.i];
-      menu.classList.add('hidden');
+      closeCtxMenu(true);
       it.act?.();
     });
   });
+  // 键盘可达:菜单项是 div,此前 Tab 进不去、方向键无效。焦点移入首项,↑↓ 在项间移动,
+  // Enter 激活,Esc 关闭并归还焦点(导航逻辑在全局 keydown 里)
+  menu.querySelector('.ctx-item')?.focus({ preventScroll: true });
 }
 
 state.showTrackMenu = function (e, track, playlistId) {
@@ -945,7 +1053,7 @@ state.showQueueMenu = function (e, track) {
 };
 
 document.addEventListener('click', (e) => {
-  if (!e.target.closest('#ctx-menu')) $('ctx-menu').classList.add('hidden');
+  if (!e.target.closest('#ctx-menu')) closeCtxMenu(false);
 });
 
 // ---------------- 导入流程 ----------------
@@ -954,7 +1062,9 @@ state.addFolderFlow = async function () {
   if (!folder) return;
   toast('正在扫描文件夹…');
   const r = await api.invoke('lib:addFolder', folder);
-  if (r.ok) toast(`导入完成,新增 ${r.added} 首`);
+  if (r.queued) toast('已有扫描在进行,该文件夹已加入队列,稍后自动开始', 4000);
+  else if (r.ok) toast(`导入完成,新增 ${r.added} 首${r.unsupported ? `,${r.unsupported} 个暂不支持的文件` : ''}`);
+  else if (r.reason === 'notfound') toast('文件夹不存在或无法访问', 4000);
   state.libraryFolders = await api.invoke('lib:getFolders');
   if (state.view === 'settings') state.render();
 };
@@ -974,13 +1084,21 @@ state.reloadLibrary = async function () {
   state.render();
 };
 
+// 搜索匹配(标题 / 艺术家 / 专辑 子串,不区分大小写)
+const searchMatch = (t, q) =>
+  (t.title || '').toLowerCase().includes(q) ||
+  (t.artist || '').toLowerCase().includes(q) ||
+  (t.album || '').toLowerCase().includes(q);
+
 function setTracks(tracks) {
   state.tracks = tracks;
   state.trackMap = new Map(tracks.map((t) => [t.id, t]));
   invalidateSortCache(tracks); // 排序缓存按数组引用判定:新引用无槽,old ref 随 GC 回收
   if (state.filteredTracks) {
-    const ids = new Set(tracks.map((t) => t.id));
-    state.filteredTracks = state.filteredTracks.filter((t) => ids.has(t.id));
+    // 搜索进行中:按当前关键词对全量重算。此前只在旧结果里剔除已删除的,
+    // 搜索期间新索引进来的曲目要等重新输入关键词才会出现
+    const q = ($('search')?.value || '').trim().toLowerCase();
+    state.filteredTracks = q ? tracks.filter((t) => searchMatch(t, q)) : null;
     invalidateSortCache(state.filteredTracks);
   }
 }
@@ -1053,9 +1171,21 @@ function bindLibraryEvents() {
   });
   // 歌单变更广播(Folia 增删歌单/歌曲后主窗侧边栏与视图同步)
   api.on('pl:changed', () => { reloadPlaylists(); });
+  // 库变更的重渲染合并(变更风暴时不逐条整页重渲);弹窗打开期间也不打断输入
+  let libRenderTimer = 0;
+  const scheduleLibRender = () => {
+    clearTimeout(libRenderTimer);
+    libRenderTimer = setTimeout(() => state.render(), 120);
+  };
   api.on('library:changed', ({ tracks }) => {
     setTracks(tracks);
     state.render();
+  });
+  api.on('library:foldersOffline', ({ folders }) => {
+    toast(`有 ${folders.length} 个曲库文件夹暂不可用(外置盘 / NAS 未就绪),其中曲目已保留,恢复后自动连接`, 6000);
+  });
+  api.on('library:foldersOnline', ({ count }) => {
+    toast(`曲库文件夹已恢复连接(${count} 个),正在同步变更`, 4000);
   });
   api.on('library:updated', ({ track }) => {
     if (state.trackMap.has(track.id)) {
@@ -1063,15 +1193,24 @@ function bindLibraryEvents() {
       if (idx >= 0) state.tracks[idx] = track;
       state.trackMap.set(track.id, track);
       invalidateSortCache(state.tracks); // 就地替换元素:排序键可能已变
+    } else {
+      // 未知 id = 新曲目:此前被直接丢弃且不重渲,新歌要等到下一次别的渲染才出现
+      state.tracks.push(track);
+      state.trackMap.set(track.id, track);
+      invalidateSortCache(state.tracks);
     }
+    scheduleLibRender();
   });
   api.on('library:removed', ({ id }) => {
     state.tracks = state.tracks.filter((t) => t.id !== id);
     state.trackMap.delete(id);
+    invalidateSortCache(state.tracks);
     // 同步清理播放队列,队列视图/迷你窗口不再显示已删除的曲目
     const qi = player.queue.findIndex((t) => t.id === id);
     if (qi >= 0) player.removeAt(qi);
     if (state.playingId === id) state.playingId = null;
+    // 此前只改内存不重渲:被删文件的那一行留在列表里,点击报错
+    scheduleLibRender();
   });
 
   // 扫描进度浮条

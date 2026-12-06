@@ -97,7 +97,12 @@ export function registerIpc() {
   });
   ipcMain.handle('lib:addFiles', async (_e, paths) =>
     library.addFiles(Array.isArray(paths) ? paths.filter((p) => typeof p === 'string') : []));
-  ipcMain.handle('lib:getAll', () => library.tracksForUi());
+  // 等首批全量索引就绪:启动早期(initLibrary 分批 yield 的间隙)直接返回会只有部分曲库,
+  // 渲染端会话恢复据此映射队列 → 截断的队列随后被定时器写回磁盘
+  ipcMain.handle('lib:getAll', async () => {
+    await library.libraryReady();
+    return library.tracksForUi();
+  });
   ipcMain.handle('lib:getFolders', () => getStore('library').data.folders || []);
   ipcMain.handle('lib:removeFolder', (_e, folder) => {
     if (typeof folder !== 'string' || !folder) return { ok: false };
@@ -127,10 +132,18 @@ export function registerIpc() {
   ipcMain.on('player:spec', (e, bins) => {
     broadcastExcept(e.sender, 'player:spec', bins);
   });
-  ipcMain.handle('wallpaper:mount', (_e, mode) => {
-    const r = mountWallpaper(mode);
-    broadcast('wallpaper:state', { active: isMounted() });
-    return r;
+  // koffi 惰性加载后 mountWallpaper 可能 reject(原生库加载失败):不包会让渲染端
+  // 的 invoke 抛出且状态条永久停在"正在挂载到桌面…"
+  ipcMain.handle('wallpaper:mount', async (_e, mode) => {
+    try {
+      const r = await mountWallpaper(mode);
+      broadcast('wallpaper:state', { active: isMounted() });
+      return r ?? { ok: isMounted() };
+    } catch (e) {
+      console.error('[wallpaper] mount failed:', e?.message);
+      broadcast('wallpaper:state', { active: isMounted() });
+      return { ok: false, reason: e?.message || String(e) };
+    }
   });
   ipcMain.handle('wallpaper:unmount', () => {
     const r = unmountWallpaper();

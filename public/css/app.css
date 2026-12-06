@@ -188,6 +188,7 @@ body {
 .nav-playlist-item .pl-name { flex: 1; overflow: hidden; text-overflow: ellipsis; }
 .nav-playlist-item .pl-del { opacity: 0; font-size: 12px; width: 18px; height: 18px; line-height: 16px; border-radius: 4px; background: none; border: none; color: var(--muted); cursor: pointer; }
 .nav-playlist-item:hover .pl-del { opacity: 1; }
+.nav-playlist-item:focus-within .pl-del { opacity: 1; } /* 键盘聚焦到歌单项时删除键可见 */
 .nav-playlist-item .pl-del:hover { background: rgba(255, 93, 122, .2); color: var(--danger); }
 .nav-footer { border-top: 1px solid var(--border); padding-top: 8px; }
 
@@ -334,12 +335,17 @@ tr:hover .t-actions button { opacity: 1; }
   box-shadow: var(--shadow-glow);
 }
 .card:hover .card-play { opacity: 1; transform: translateY(0); }
+/* 键盘可达:卡片可聚焦(Tab),聚焦时显示播放键并给出焦点环 */
+.card:focus-within .card-play { opacity: 1; transform: translateY(0); }
+.card:focus-visible, .wall-card:focus-visible, .home-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .card-play:hover { box-shadow: 0 8px 30px rgba(var(--accent-rgb), .6); }
 
 /* ============ 播放条 ============ */
 #playerbar {
   height: var(--playerbar-h);
-  display: grid; grid-template-columns: minmax(220px, 1fr) minmax(360px, 2fr) minmax(220px, 1fr);
+  /* 右列按内容宽度(max-content):此前三列 1fr/2fr/1fr,默认窗口宽度 1280 下右列只有 ~304px,
+     而内容(频谱 88 + 4 个按钮 + 音量条 + 倍速)需要 ~416px —— 4 个图标按钮被压到 18px 宽 */
+  display: grid; grid-template-columns: minmax(220px, 1fr) minmax(300px, 2fr) max-content;
   align-items: center; gap: 16px; padding: 0 16px;
   background: linear-gradient(180deg, rgba(var(--accent-rgb), .08), rgba(var(--accent2-rgb), .03)), var(--bg2);
   border-top: 1px solid var(--border);
@@ -391,7 +397,14 @@ tr:hover .t-actions button { opacity: 1; }
 .pb-center { display: flex; flex-direction: column; align-items: center; gap: 7px; }
 .pb-controls { display: flex; align-items: center; gap: 6px; }
 .pb-right { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+/* 图标按钮不参与收缩:空间不足时宁可隐藏频谱/缩短音量条(见下方媒体查询),不把点击目标压扁 */
+.pb-right .pb-iconbtn { flex-shrink: 0; }
 .pb-spectrum { width: 88px; height: 28px; opacity: .9; flex-shrink: 0; }
+/* 窄窗口:先隐藏频谱、缩短音量条,保住按钮尺寸与中间进度条的可用宽度 */
+@media (max-width: 1180px) {
+  .pb-spectrum { display: none; }
+  #pb-volbar { width: 90px; }
+}
 /* 静音态:按钮淡红提示(图标已切换为斜线波形) */
 .pb-iconbtn.muted { color: var(--danger); }
 /* 曲库排序下拉(视图头部) */
@@ -835,6 +848,8 @@ body.desktop-shell.folia-interface-active #folia-interface { top: 44px !importan
   box-shadow: var(--shadow-2); backdrop-filter: blur(14px);
   animation: toast-in .3s ease;
 }
+/* 浅色主题:浮条底色是写死的深色,文字却用 --text(浅色主题下为深色)→ 深底配深字不可读 */
+[data-theme="light"] .scan-float { background: rgba(255, 255, 255, .96); }
 .scan-float .progress-track { width: 220px; }
 
 .modal-mask { position: fixed; inset: 0; background: rgba(0, 0, 0, .55); z-index: 300; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(3px); animation: lv-in .18s ease; }
@@ -1008,3 +1023,12 @@ body.accent-pulse::after {
   transition: stroke-dashoffset .25s linear;
   filter: drop-shadow(0 0 5px rgba(var(--accent2-rgb), .25));
 }
+
+/* v3.21 可达性与主题补漏 */
+/* 右键菜单键盘导航的焦点态(与 hover 同款高亮;菜单项是 div,方向键移动焦点) */
+.ctx-item:focus { background: rgba(var(--accent-rgb), .28); padding-left: 14px; outline: none; }
+.ctx-item:focus .ico { color: var(--accent2); }
+/* 拖放遮罩是写死的深色底:文字不能用随主题翻转的 --text(浅色主题下深底配深字) */
+#drop-overlay > div { color: #fff; }
+/* 浅色主题下 screen 混合的波形在浅背景上消失 */
+[data-theme="light"] .home-wave { mix-blend-mode: normal; opacity: .5; }

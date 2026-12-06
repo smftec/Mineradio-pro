@@ -73,6 +73,9 @@ export function exportToWallpaperEngine(mode = 'nebula', params = {}) {
   // 颜色分量钳制 0~1:uniform3f 传 255 会整屏爆白
   const colorLit = (c) => (Array.isArray(c) && c.length === 3 && c.every((x) => typeof x === 'number' && Number.isFinite(x)))
     ? JSON.stringify(c.map((x) => Math.min(1, Math.max(0, x)))) : 'null';
+  // mode 来自渲染进程:只接受模式 id(白名单字符集)。它被拼进内联 <script>,
+  // 含 "</script>" 即可跳出脚本块(与同文件"外部数据不得注入代码"的约束一致)
+  if (!/^[a-z0-9_-]{1,32}$/i.test(String(mode))) return { ok: false, reason: '无效的可视化模式' };
   const c1 = colorLit(params.c1);
   const c2 = colorLit(params.c2);
 

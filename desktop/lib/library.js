@@ -1,7 +1,8 @@
 // 曲库:扫描 / 监控(chokidar)/ 索引
 import chokidar from 'chokidar';
-import { readdirSync, statSync, existsSync } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { statSync, existsSync } from 'node:fs';
+// readdir 必须取 Promise 版:fs.readdir 省略回调不返回 Promise,而是抛 ERR_INVALID_ARG_TYPE
+import { stat, readdir } from 'node:fs/promises';
 import { join, extname, basename, dirname, normalize } from 'node:path';
 import { createHash } from 'node:crypto';
 import { getStore } from './store.js';
@@ -15,7 +16,17 @@ const tracks = new Map(); // id -> track
 let watcher = null;
 let mainWindow = null;
 let scanning = false;
-let scanAbort = false;
+let scanGen = 0; // removeFolder 时递增:让在途扫描尽快停下
+let purgeAfterScan = new Set(); // 扫描期间被移除的文件夹:收尾时清掉在途解析回填的曲目
+let readyPromise = Promise.resolve(); // 首批全量索引就绪(lib:getAll 等启动期读取须等待)
+const offline = new Set(); // 根目录暂不可达的曲库文件夹(pathKey):其下曲目保留不删
+
+const pathKey = (p) => String(p).toLowerCase().replace(/[\\/]+$/, '');
+const isUnder = (path, keys) => {
+  const p = pathKey(path);
+  for (const k of keys) if (p === k || p.startsWith(k + '\\')) return true;
+  return false;
+};
 
 function trackIdOf(p) {
   return createHash('md5').update(p.toLowerCase()).digest('hex').slice(0, 16);
@@ -77,10 +88,15 @@ async function indexFile(path, { silent = false } = {}) {
     if (existing && existing.thumb && existing.cover === track.cover) track.thumb = existing.thumb;
     tracks.set(track.id, track);
     getStore('library').data.tracks[track.id] = track;
-    getStore('library').scheduleSave();
+    // 扫描期间只标脏不排定时写:大文件夹里文件间隔一旦超过防抖窗,就会每文件触发一次
+    // 全量 stringify + fsync;扫描结束统一 flushAll 落盘
+    if (scanning) getStore('library').markDirty();
+    else getStore('library').scheduleSave();
     if (!silent) send('library:updated', { track });
     return true;
-  } catch {
+  } catch (e) {
+    // 静默吞掉会让"扫不到新歌"无从排查;按文件给出原因(损坏/被占用/解析失败)
+    console.warn('[library] index failed:', path, e?.code || e?.message);
     return false;
   }
 }
@@ -95,22 +111,30 @@ function removeFile(path) {
   }
 }
 
-// 递归收集音频文件;unsupportedOut 收集"识别但暂不支持"的格式(如 .dff)
-function walk(dir, out, unsupportedOut) {
+// 递归收集音频文件;unsupportedOut 收集"识别但暂不支持"的格式(如 .dff)。
+// 异步遍历 + 定期让出:同步 readdirSync 递归在盘符根 / 用户目录 / 网络盘上会冻结主线程
+// 数秒到数分钟(窗口拖不动、IPC 无响应)。gen 用于扫描中途被取消时尽快退出
+async function walk(dir, out, unsupportedOut, gen, budget) {
   let entries;
   try {
-    entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch (e) {
+    console.warn('[library] readdir failed:', dir, e?.code || e?.message);
     return;
   }
   for (const e of entries) {
+    if (gen !== scanGen) return;
     if (e.name.startsWith('.')) continue;
     const p = join(dir, e.name);
-    if (e.isDirectory()) walk(p, out, unsupportedOut);
+    if (e.isDirectory()) await walk(p, out, unsupportedOut, gen, budget);
     else {
       const e2 = extname(e.name).toLowerCase();
       if (AUDIO_EXT.has(e2)) out.push(p);
       else if (unsupportedOut && UNSUPPORTED_EXT.has(e2)) unsupportedOut.push(p);
+    }
+    if (--budget.n <= 0) {
+      budget.n = 500;
+      await new Promise((r) => setImmediate(r));
     }
   }
 }
@@ -122,17 +146,21 @@ let pendingScan = [];
 export async function scanFolders(folders) {
   if (scanning) {
     pendingScan.push(...folders);
-    return { ok: false, reason: 'busy' };
+    return { ok: true, queued: true, added: 0, unsupported: 0 }; // 已排队:调用方给"排队中"而非"失败"反馈
   }
   scanning = true;
+  const gen = scanGen;
   let added = 0;
   let unsupported = 0;
   try {
     for (const folder of folders) {
-      if (!existsSync(folder)) continue;
+      // 已被移除的文件夹不再扫描:排队等待期间被移除时,收尾清理先于接续扫描执行,
+      // 不拦的话接续扫描会把刚清掉的曲目重新加回(备份恢复改写文件夹列表同理)
+      if (!existsSync(folder) || !(getStore('library').data.folders || []).includes(folder)) continue;
       const files = [];
       const unsupportedFiles = [];
-      walk(folder, files, unsupportedFiles);
+      await walk(folder, files, unsupportedFiles, gen, { n: 500 });
+      console.log(`[scan] ${folder} → ${files.length} 个音频文件`);
       // 统计暂不支持的格式(如 DFF),扫描结束后提示
       unsupported += unsupportedFiles.length;
       const total = files.length;
@@ -141,6 +169,7 @@ export async function scanFolders(folders) {
       const queue = [...files];
       const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
         while (queue.length) {
+          if (gen !== scanGen) return; // 文件夹在扫描途中被移除:停止解析
           const p = queue.shift();
           const isNew = !tracks.has(trackIdOf(p));
           if (await indexFile(p, { silent: true })) {
@@ -153,6 +182,13 @@ export async function scanFolders(folders) {
         }
       });
       await Promise.all(workers);
+      // 扫描中途被移除而提前停止:也要发终态进度,否则渲染端的扫描浮条永远不收
+      if (gen !== scanGen) send('library:scan-progress', { done: total, total, added, folder });
+    }
+    // 扫描途中被移除的文件夹:并发 worker 里在途的几次解析可能已把曲目写回,收尾再清一遍
+    if (purgeAfterScan.size) {
+      for (const f of purgeAfterScan) dropTracksUnder(f);
+      purgeAfterScan.clear();
     }
     // 扫描完成统一落盘(扫描期间的高频防抖写合并为一次)
     getStore('library').flushAll();
@@ -177,18 +213,86 @@ export async function scanFolders(folders) {
 }
 
 // 启动:加载索引 + 同步缺失 + 恢复监控
-export async function initLibrary() {
+// ---- 文件夹可达性 ----
+// 根目录不可达(外置盘未挂载 / NAS 未就绪)≠ 文件被删。按根目录判定一次:其下曲目
+// 原样保留(否则开机自启时该盘曲目被整库抹掉,歌单与收藏引用悬空),也避免对不可达的
+// 网络路径逐文件 existsSync —— 同步调用会冻结主线程直到 SMB 超时。探测走线程池 + 超时
+let probing = false;
+async function isReachable(dir) {
+  if (probing) return false; // 上次探测未结算(主机离线时 OS 超时很长):不叠加挂起的线程池请求
+  probing = true;
+  let timer;
+  try {
+    const p = stat(dir).then(() => true, () => false).finally(() => { probing = false; });
+    // 超时不宜长:探测排在索引加载之前,每个离线文件夹都会让启动多等一个超时周期
+    return await Promise.race([p, new Promise((r) => { timer = setTimeout(() => r(false), 1500); })]);
+  } finally { clearTimeout(timer); }
+}
+async function refreshOffline(folders) {
+  offline.clear();
+  for (const f of folders) if (!(await isReachable(f))) offline.add(pathKey(f)); // 串行:isReachable 单飞
+  return offline;
+}
+
+// 离线文件夹定期回探(20s):外置盘挂载 / NAS 就绪后自动恢复 watcher 与变更同步
+let offlineTimer = null;
+function watchOfflineRecovery() {
+  clearInterval(offlineTimer);
+  offlineTimer = null;
+  if (!offline.size) return;
+  offlineTimer = setInterval(async () => {
+    const store = getStore('library');
+    const folders = (store.data.folders || []).filter((f) => typeof f === 'string' && offline.has(pathKey(f)));
+    let recovered = 0;
+    for (const f of folders) {
+      if (!(await isReachable(f))) continue;
+      offline.delete(pathKey(f));
+      recovered++;
+      // 离线期间可能删过文件:按"根目录已可达"的正常规则清一遍
+      const prefix = pathKey(f) + '\\';
+      for (const [id, t] of [...tracks]) {
+        if (t.path.toLowerCase().startsWith(prefix) && !existsSync(t.path)) { tracks.delete(id); delete store.data.tracks[id]; }
+      }
+    }
+    if (!recovered) return;
+    console.log('[library] folders back online:', recovered);
+    store.scheduleSave();
+    startWatcher(store.data.folders || []);
+    syncChangedFiles();
+    send('library:changed', { tracks: tracksForUi() });
+    send('library:foldersOnline', { count: recovered });
+    if (!offline.size) { clearInterval(offlineTimer); offlineTimer = null; }
+  }, 20000);
+}
+
+export function initLibrary() {
+  // 首批全量索引就绪前 lib:getAll 只会返回部分曲库(v3.19 分批 yield 窗口),
+  // 启动期的会话恢复拿到截断队列后还会被定时器写回磁盘 → 启动期读取一律等待就绪
+  readyPromise = initLibraryNow().catch((e) => console.error('[library] init failed:', e.message));
+  return readyPromise;
+}
+
+export function libraryReady() {
+  return readyPromise;
+}
+
+async function initLibraryNow() {
   initMetadata();
   const store = getStore('library');
   const cfg = getStore('config');
   const customCovers = cfg.data.customCovers || {};
+  const folders = (store.data.folders || []).filter((f) => typeof f === 'string' && f);
+  await refreshOffline(folders);
+  if (offline.size) console.warn('[library] folders unreachable (tracks kept):', folders.filter((f) => offline.has(pathKey(f))));
   // 分批校验文件存在性:全量同步 existsSync 在网络盘/万首库会阻塞主线程数秒,
   // 每 200 条让出一次事件循环,窗口与 IPC 保持响应
   const entries = Object.entries(store.data.tracks || {});
   let removed = 0;
   let sinceYield = 0;
   for (const [id, t] of entries) {
-    if (existsSync(t.path)) {
+    if (isUnder(t.path, offline)) {
+      tracks.set(id, t); // 文件夹暂不可达:保留,不逐文件 stat
+    } else if (existsSync(t.path)) {
       // 自定义封面覆盖(按专辑键):封面实际变化时旧 thumb 是错图,必须清掉
       const ck = t.album || '未知专辑';
       if (customCovers[ck]) {
@@ -207,12 +311,13 @@ export async function initLibrary() {
   // 有曲目消失才写盘:每次启动无条件 scheduleSave 是纯写放大
   if (removed > 0) store.scheduleSave();
 
-  const folders = store.data.folders || [];
   if (folders.length) {
     // 后台静默同步标签变更(mtime 变化的重新解析)
     syncChangedFiles();
     startWatcher(folders);
+    watchOfflineRecovery();
   }
+  if (offline.size) send('library:foldersOffline', { folders: folders.filter((f) => offline.has(pathKey(f))) });
   // 就绪广播:v3.19 的分批 yield 窗口内,渲染端启动早期的 lib:getAll 可能拿到
   // 部分曲库;此后只有 thumbs 补齐(n>0)才广播 —— 缩略齐全的库永远停在部分数据。
   // 无条件广播一次,渲染端 setTracks 纠偏。
@@ -239,14 +344,18 @@ export async function reloadLibraryIndex() {
   const customCovers = cfg.data.customCovers || {};
   stopWatcher();
   tracks.clear();
+  const folders = (store.data.folders || []).filter((f) => typeof f === 'string' && f);
+  await refreshOffline(folders);
   for (const [id, t] of Object.entries(store.data.tracks || {})) {
+    if (isUnder(t.path, offline)) { tracks.set(id, t); continue; } // 文件夹暂不可达:保留
     if (!existsSync(t.path)) { delete store.data.tracks[id]; continue; }
     const ck = t.album || '未知专辑';
     if (customCovers[ck] && t.cover !== customCovers[ck]) { t.cover = customCovers[ck]; t.thumb = ''; }
     tracks.set(id, t);
   }
   store.scheduleSave();
-  startWatcher(store.data.folders || []);
+  startWatcher(folders);
+  watchOfflineRecovery();
   send('library:changed', { tracks: tracksForUi() });
 }
 
@@ -254,7 +363,7 @@ export async function reloadLibraryIndex() {
 async function syncChangedFiles() {
   const CONC = 4;
   const pending = [];
-  for (const [, t] of tracks) pending.push(t.path);
+  for (const [, t] of tracks) if (!isUnder(t.path, offline)) pending.push(t.path);
   let idx = 0;
   let changed = false;
   const workers = Array.from({ length: Math.min(CONC, pending.length) }, async () => {
@@ -274,10 +383,37 @@ async function syncChangedFiles() {
   if (changed) send('library:changed', { tracks: tracksForUi() });
 }
 
+// watcher 事件限流:批量拷入 N 个文件会触发 N 个并发元数据解析 + N 次全曲库广播。
+// 改为并发 2 的串行队列 + 批尾一次 library:changed(删除仍逐条即时通知)
+const watchQueue = [];
+let watchActive = 0;
+let watchDirty = false;
+let watchBroadcastTimer = null;
+function queueWatch(kind, p) {
+  watchQueue.push([kind, p]);
+  pumpWatchQueue();
+}
+function pumpWatchQueue() {
+  while (watchActive < 2 && watchQueue.length) {
+    const [kind, p] = watchQueue.shift();
+    watchActive++;
+    const task = kind === 'unlink' ? Promise.resolve(removeFile(p)) : indexFile(p, { silent: true });
+    task.catch(() => {}).finally(() => { watchActive--; pumpWatchQueue(); });
+  }
+  if (watchActive || watchQueue.length) { watchDirty = true; return; }
+  if (watchDirty) {
+    watchDirty = false;
+    clearTimeout(watchBroadcastTimer);
+    watchBroadcastTimer = setTimeout(() => send('library:changed', { tracks: tracksForUi() }), 300);
+  }
+}
+
 export function startWatcher(folders) {
   stopWatcher();
-  if (!folders.length) return;
-  watcher = chokidar.watch(folders, {
+  // 离线文件夹不入监视(不可达路径只会刷 error);恢复可达后由回探重建
+  const live = folders.filter((f) => typeof f === 'string' && f && !offline.has(pathKey(f)));
+  if (!live.length) return;
+  watcher = chokidar.watch(live, {
     ignoreInitial: true,
     awaitWriteFinish: { stabilityThreshold: 800, pollInterval: 120 },
     ignored: (p) => {
@@ -286,9 +422,9 @@ export function startWatcher(folders) {
     },
   });
   watcher
-    .on('add', (p) => indexFile(p))
-    .on('change', (p) => indexFile(p))
-    .on('unlink', (p) => removeFile(p))
+    .on('add', (p) => queueWatch('add', p))
+    .on('change', (p) => queueWatch('change', p))
+    .on('unlink', (p) => queueWatch('unlink', p))
     .on('error', (err) => console.error('[watcher]', err.message))
     .on('addDir', () => {})
     .on('unlinkDir', () => {});
@@ -302,6 +438,10 @@ export function stopWatcher() {
 }
 
 export function addFolder(folder) {
+  // 入库前校验:不存在的目录(对话框返回后被移走 / 备份恢复来的失效路径)不得永久入册
+  let okDir = false;
+  try { okDir = typeof folder === 'string' && !!folder && statSync(folder, { throwIfNoEntry: false })?.isDirectory() === true; } catch { okDir = false; }
+  if (!okDir) return Promise.resolve({ ok: false, reason: 'notfound' });
   const store = getStore('library');
   const folders = store.data.folders || (store.data.folders = []);
   if (!folders.includes(folder)) folders.push(folder);
@@ -310,21 +450,29 @@ export function addFolder(folder) {
   return scanFolders([folder]);
 }
 
-export function removeFolder(folder) {
+// 移除文件夹下的曲目(带分隔符比较,避免误删 C:\MusicX 同前缀目录)
+function dropTracksUnder(folder) {
   const store = getStore('library');
-  store.data.folders = (store.data.folders || []).filter((f) => f !== folder);
-  store.scheduleSave();
-  // 移除该文件夹下的曲目(带分隔符比较,避免误删 C:\MusicX 同前缀目录)
-  const normFolder = folder.toLowerCase().replace(/[\\/]+$/, '') + '\\';
+  const normFolder = pathKey(folder) + '\\';
   for (const [id, t] of [...tracks]) {
     if (t.path.toLowerCase().startsWith(normFolder)) {
       tracks.delete(id);
       delete store.data.tracks[id];
     }
   }
+}
+
+export function removeFolder(folder) {
+  scanGen++; // 让在途扫描停下;worker 里仍在途的解析由扫描收尾的 purgeAfterScan 兜住
+  if (scanning) purgeAfterScan.add(folder);
+  const store = getStore('library');
+  store.data.folders = (store.data.folders || []).filter((f) => f !== folder);
+  store.scheduleSave();
+  dropTracksUnder(folder);
   store.scheduleSave();
   startWatcher(store.data.folders);
   send('library:changed', { tracks: tracksForUi() });
+  return { ok: true };
 }
 
 export async function addFiles(paths, { broadcast = true } = {}) {

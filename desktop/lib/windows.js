@@ -2,7 +2,7 @@
 import electron from 'electron';
 const { BrowserWindow, app, screen } = electron;
 import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { existsSync } from 'node:fs';
 import { getStore } from './store.js';
 import { setMainWindow } from './library.js';
@@ -56,11 +56,33 @@ function forwardConsole(win) {
   });
 }
 
-export async function createMainWindow() {
+let creatingMain = null;
+let quitting = false;
+app.on('before-quit', () => { quitting = true; });
+
+// 导航防护:窗口只允许停留在自身页面。一旦出现外链跳转或被注入导航,新页面会继承
+// preload 暴露的 mpro 桥(sandbox:false)。window.open 一律拒绝(外链统一走 shell.openExternal)
+function lockNavigation(win, allowed) {
+  try { win.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); } catch { /* ignore */ }
+  win.webContents.on('will-navigate', (e, url) => {
+    if (!allowed(url)) e.preventDefault();
+  });
+}
+const filePrefixOf = (...segs) => pathToFileURL(join(__dirname, '..', '..', 'public', ...segs)).href;
+const under = (prefix) => (url) => url === prefix || url.startsWith(prefix + '/');
+
+export function createMainWindow() {
   if (windows.main && !windows.main.isDestroyed()) {
     windows.main.show();
-    return windows.main;
+    return Promise.resolve(windows.main);
   }
+  // 创建中的请求复用同一个 Promise:加载期间再次调用(second-instance / win:* IPC)不得建出第二个主窗
+  if (creatingMain) return creatingMain;
+  creatingMain = loadMainWindow().finally(() => { creatingMain = null; });
+  return creatingMain;
+}
+
+async function loadMainWindow() {
   // 恢复记忆的窗口位置/尺寸(越界校验:显示器热插拔后位置可能落在屏幕外)
   const saved = getStore('config').data.mainBounds || {};
   const opts = {
@@ -81,16 +103,25 @@ export async function createMainWindow() {
     if (onScreen) { opts.x = saved.x; opts.y = saved.y; }
   }
   const win = new BrowserWindow(opts);
+  // 建窗即登记:加载期间 second-instance 与 win:* IPC 就能找到主窗(此前排在两个 await 之后)
+  windows.main = win;
+  setMainWindow(win);
+  forwardConsole(win);
   if (saved.maximized) win.maximize();
   // 主窗经本地 HTTP 服务加载(Folia 同源 iframe 集成前提);服务未就绪时回退 loadFile。
   // 加载失败必须兜底 show:ready-to-show 不触发时窗口永久隐藏(show:false)
+  const fileAllowed = under(filePrefixOf());
+  let allowed = fileAllowed;
+  lockNavigation(win, (url) => allowed(url));
   let loaded = false;
   try {
     const { getServerOrigin } = await import('./server.js');
     const origin = getServerOrigin();
-    if (origin) { await win.loadURL(origin + '/index.html'); loaded = true; }
-  } catch { /* fallback below */ }
+    if (origin) { allowed = under(origin); await win.loadURL(origin + '/index.html'); loaded = true; }
+  } catch { allowed = fileAllowed; /* fallback below */ }
   const forceShow = setTimeout(() => { try { if (!win.isVisible()) win.show(); } catch { /* ignore */ } }, 5000);
+  // 先挂监听再加载:ready-to-show 早于 load 结算到达时也不漏
+  win.once('ready-to-show', () => { clearTimeout(forceShow); win.show(); });
   if (!loaded) {
     try { await win.loadFile(join(__dirname, '..', '..', 'public', 'index.html')); }
     catch (e) {
@@ -99,8 +130,6 @@ export async function createMainWindow() {
       try { win.show(); } catch { /* ignore */ }
     }
   }
-  forwardConsole(win);
-  win.once('ready-to-show', () => { clearTimeout(forceShow); win.show(); });
   // 记忆主窗 bounds(防抖;最大化时只记 flag,普通态记实际 bounds)
   let boundsTimer = null;
   const saveBounds = () => {
@@ -133,8 +162,6 @@ export async function createMainWindow() {
     // 壁纸窗口不在注册表里:不清掉它 window-all-closed 永不触发,进程无法退出
     destroyWallpaperWindow();
   });
-  windows.main = win;
-  setMainWindow(win);
   return win;
 }
 
@@ -167,6 +194,7 @@ export function createMiniWindow() {
     opts.y = cfg.mini.y;
   }
   const win = new BrowserWindow(opts);
+  lockNavigation(win, under(filePrefixOf('mini.html')));
   win.loadFile(join(__dirname, '..', '..', 'public', 'mini.html'));
   forwardConsole(win);
   win.once('ready-to-show', () => win.show());
@@ -176,7 +204,14 @@ export function createMiniWindow() {
     getStore('config').data.mini.y = y;
     getStore('config').scheduleSave();
   });
-  win.on('closed', () => { windows.mini = null; });
+  win.on('closed', () => {
+    windows.mini = null;
+    // 迷你模式下主窗是隐藏的:mini 被关掉(Alt+F4 / 任务栏关闭)后若不找回主窗,
+    // 应用就成了没有任务栏入口、也没有托盘图标的纯后台进程
+    const main = windows.main;
+    if (!main || main.isDestroyed()) { app.quit(); return; }
+    if (!main.isVisible()) { main.show(); main.focus(); }
+  });
   windows.mini = win;
   return win;
 }
@@ -217,6 +252,7 @@ export function createDesktopLyricsWindow() {
     webPreferences: { ...winOpts.webPreferences },
   });
   win.setAlwaysOnTop(true, 'screen-saver');
+  lockNavigation(win, under(filePrefixOf('lyrics.html')));
   win.loadFile(join(__dirname, '..', '..', 'public', 'lyrics.html'));
   forwardConsole(win);
   win.once('ready-to-show', () => win.show());
@@ -240,6 +276,9 @@ export function createDesktopLyricsWindow() {
   });
   win.on('closed', () => {
     windows.desktopLyrics = null;
+    // 退出 / 关主窗时的连带销毁不算"用户关掉了歌词":保留 visible,下次启动照常恢复。
+    // (退出 flush 修好后这条写回会真的落盘,否则每次退出都把桌面歌词关掉)
+    if (quitting || !windows.main || windows.main.isDestroyed()) return;
     getStore('config').data.desktopLyrics.visible = false;
     getStore('config').scheduleSave();
   });

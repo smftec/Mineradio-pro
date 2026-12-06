@@ -17,7 +17,7 @@ const INVOKE_CHANNELS = new Set([
 ]);
 
 const ON_CHANNELS = new Set([
-  'library:scan-progress', 'library:changed', 'library:updated', 'library:removed',
+  'library:scan-progress', 'library:changed', 'library:updated', 'library:removed', 'library:foldersOffline', 'library:foldersOnline',
   'win:maximized', 'pl:changed',
   'update:event', 'dl:lockChanged', 'dl:configChanged', 'shortcuts:failed',
   'player:state', 'player:tick', 'player:command', 'mini:collapsed', 'player:spec', 'wallpaper:config', 'wallpaper:state',

@@ -71,3 +71,42 @@ export function toast(msg, ms = 2600, icon = null) {
     setTimeout(() => el.remove(), 320);
   }, ms);
 }
+
+// 通用确认弹窗:返回 Promise<boolean>。用于不可撤销的批量操作(清空队列 / 清空记录 / 移除文件夹),
+// 这些此前都是一击即执行。Esc 与点击遮罩 = 取消;关闭后焦点归还触发元素
+export function confirmDialog({ title, message, okText = '确定', danger = true }) {
+  return new Promise((resolve) => {
+    const prev = document.activeElement;
+    const mask = document.createElement('div');
+    mask.className = 'modal-mask';
+    mask.innerHTML = `<div class="modal" role="alertdialog" aria-modal="true">
+      <h3>${esc(title)}</h3>
+      <p style="margin:0 0 14px;color:var(--faint);font-size:13px">${message}</p>
+      <div class="modal-actions">
+        <button class="btn" data-act="cancel">取消</button>
+        <button class="btn ${danger ? 'danger' : 'primary'}" data-act="ok">${esc(okText)}</button>
+      </div></div>`;
+    document.body.appendChild(mask);
+    const done = (v) => {
+      document.removeEventListener('keydown', onKey, true);
+      mask.remove();
+      if (prev && typeof prev.focus === 'function' && prev.isConnected) prev.focus();
+      resolve(v);
+    };
+    // 捕获阶段截获 Esc:全局快捷键里的"移除 .modal-mask"只会摘 DOM,不会结算本 Promise
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      done(false);
+    };
+    document.addEventListener('keydown', onKey, true);
+    mask.addEventListener('click', (e) => {
+      if (e.target === mask) { done(false); return; }
+      const act = e.target.closest('button')?.dataset.act;
+      if (act) done(act === 'ok');
+    });
+    // 危险操作默认聚焦"取消":顺手按 Enter 不会直接执行
+    (mask.querySelector(danger ? '[data-act="cancel"]' : '[data-act="ok"]') || mask.querySelector('button'))?.focus();
+  });
+}

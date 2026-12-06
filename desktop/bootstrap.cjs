@@ -24,6 +24,8 @@ try {
     }
   }
   global.__gpuFlagPath = flag;
+  // 本次启动是否处于"禁用硬件加速"状态:main.js 据此判断 GPU 崩溃是否发生在软件渲染下
+  global.__gpuDisabledBoot = gpuDisabled;
 } catch { /* ignore */ }
 
 // 开发模式(未打包)下,项目可能位于网络/虚拟盘(T: 等),

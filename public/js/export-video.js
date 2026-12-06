@@ -1,9 +1,23 @@
 // 视频导出:可视化 + 当前歌词行 + 音频 → WebM(MediaRecorder)
 // 绑定 window.__exportVideo(lyricsViewInstance) 由歌词视图调用
 import { player } from './player.js';
-import { toast, api } from './api.js';
+import { toast, api, coverUrl } from './api.js';
 
 let exporting = false;
+
+// 导出用全尺寸封面:#pb-cover 是 96px 缩略(展示位仅 58px),放大画到 120px 会糊
+let expCover = null;
+let expCoverFor = null;
+function exportCover() {
+  const id = player.current?.id || null;
+  if (expCoverFor !== id) {
+    expCoverFor = id;
+    const src = player.current ? coverUrl(player.current) : '';
+    expCover = src ? new Image() : null;
+    if (expCover) expCover.src = src;
+  }
+  return expCover && expCover.complete && expCover.naturalWidth ? expCover : null;
+}
 
 function pickMime() {
   const candidates = [
@@ -71,8 +85,8 @@ export function startExport(lv) {
       c2d.fillStyle = GR;
       c2d.fillRect(i * bw + 1, H - bh, bw - 2, bh);
     }
-    // 封面(左下角圆角)
-    const coverImg = document.getElementById('pb-cover');
+    // 封面(左下角圆角):全尺寸封面优先,尚未加载完成时退回播放条缩略
+    const coverImg = exportCover() || document.getElementById('pb-cover');
     if (coverImg && coverImg.complete && coverImg.naturalWidth) {
       const s = 120, x = 40, y = H - s - 40;
       c2d.save();

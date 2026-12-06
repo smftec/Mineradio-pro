@@ -161,6 +161,11 @@ export async function translateLines(lines, targetLang) {
     } catch (e) {
       console.error('[translation] batch failed:', redact(e.message));
       if (!firstError) { firstError = e.message; firstErrorCode = e.code; }
+      // 配置缺失 / 鉴权失败 / 限流 / 其它 4xx:后续批次必然同样失败(300 行 = 30 批串行,
+      // 最坏十几分钟),立即停止;超时与网络错误是瞬时的,才继续下一批
+      const fatal = e.code === 'NOT_CONFIGURED' || e.code === 'UPSTREAM_TOO_LARGE' || e.code === 'UPSTREAM_INVALID'
+        || /^UPSTREAM_HTTP_4\d\d$/.test(String(e.code || ''));
+      if (fatal) break;
     }
   }
   if (firstError) return { lines: result, error: redact(firstError), code: firstErrorCode };

@@ -77,7 +77,14 @@ export const player = {
         if (this._active === key) { this.duration = el.duration || 0; this._emit('state', {}); }
       });
       el.addEventListener('play', () => { if (this._active === key) { this.playing = true; this._errorSkips = 0; this._emit('state', {}); } });
-      el.addEventListener('pause', () => { if (this._active === key) { this.playing = false; this._emit('state', {}); } });
+      el.addEventListener('pause', () => {
+        if (this._active === key) {
+          this.playing = false;
+          this._emit('state', {});
+          // 暂停即落盘续播点:周期保存粒度是 15s,暂停后直接关窗会回退最多 15s
+          this.saveResumePoint();
+        }
+      });
       el.addEventListener('ended', () => {
         if (this._active !== key) return;
         this._settled = true; // 已结算,避免 _load 再次记录
@@ -514,6 +521,14 @@ export const player = {
         window.mpro.invoke('stats:progress', this.current.id, pos).catch(() => {});
       }
     }, 15000);
+  },
+
+  // 暂停时的即时兜底:续播位置 + 会话(周期保存在暂停期间不工作,关窗前最后一次状态须已落盘)
+  saveResumePoint() {
+    if (!this.current) return;
+    const pos = Math.floor(this.position);
+    if (pos > 0) window.mpro.invoke('stats:progress', this.current.id, pos).catch(() => {});
+    this.saveSession();
   },
 
   // 会话保存/恢复(断点续播队列)

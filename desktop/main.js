@@ -25,6 +25,12 @@ app.on('child-process-gone', (_e, details) => {
       const flag = global.__gpuFlagPath;
       // ESM 模块:必须用顶部导入的 writeFileSync(require 在此不可用);写 0 = 计数回零
       if (flag) writeFileSync(flag, '0');
+      if (global.__gpuDisabledBoot) {
+        // 软件渲染下 GPU 仍崩溃:不再重启。标记回零 + 无条件重启会形成无限重启循环;
+        // 留在当前进程靠 Chromium 自行拉起 GPU 进程,标记计数继续累加直至恢复硬件加速
+        console.error('[gpu] crashed under software rendering — stay up, not relaunching');
+        return;
+      }
       app.relaunch();
       app.exit(0);
     } catch { /* ignore */ }
@@ -85,14 +91,17 @@ if (!gotLock) {
     try {
       stage('ready');
       registerProtocolHandler();
-      // 本地 HTTP 服务(Folia 同源 iframe 集成)
-      try {
-        const { startServer } = await import('./lib/server.js');
-        await startServer(join(__dirname, '..', 'public'));
-        stage('server');
-      } catch (e) { console.error('[boot] server failed:', e.message); }
       initStores();
       stage('stores');
+      // 本地 HTTP 服务(Folia 同源 iframe 集成)。固定端口:localStorage 以 origin(含端口)为键,
+      // 此前 listen(0) 随机端口让界面模式/Folia 视觉状态等持久化数据每次启动清零
+      try {
+        const { startServer } = await import('./lib/server.js');
+        const prevPort = stores.config.data.serverPort;
+        const { port } = await startServer(join(__dirname, '..', 'public'), prevPort);
+        if (port !== prevPort) { stores.config.data.serverPort = port; stores.config.save(); }
+        stage('server');
+      } catch (e) { console.error('[boot] server failed:', e.message); }
       registerIpc();
       // 更新模块先于建窗初始化:update:check IPC 可能在渲染层启动后立刻到达,
       // 若 ready 尚未置位会被静默吞掉,设置页转圈卡死(emit 遍历窗口,提前初始化无副作用)
@@ -142,8 +151,11 @@ if (!gotLock) {
   });
 
   app.on('before-quit', () => {
-    try {
-      stores.flushAll();
-    } catch { /* ignore */ }
+    // stores 是普通对象,flushAll 在 Store 原型上:此前写法 stores.flushAll() 每次退出都抛
+    // TypeError 被外层 catch 吞掉 —— 400ms 防抖窗内的脏数据(新建歌单/收藏/窗口位置/会话)从不落盘
+    for (const s of Object.values(stores)) {
+      try { s.flushAll(); } catch (e) { console.error('[store] flush failed:', s.name, e.message); }
+    }
+    console.log('[store] quit flush done');
   });
 }

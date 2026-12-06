@@ -56,9 +56,10 @@ export function dsfToPcm(buf) {
   }
 
   const blocksTotal = Math.ceil(dataSize / (blockSizePerChannel * channelNum));
-  // 满块时每通道产出的 PCM 帧数;8-bit 打包每字节仅 1 个有效 DSD 位(其余为填充)
-  const bitsPerByte = bitsPerSample === 8 ? 1 : 8;
-  const framesPerBlock = Math.floor((blockSizePerChannel * bitsPerByte) / DECIM);
+  // 满块时每通道产出的 PCM 帧数。DSF 规范里 bits per sample 的 1 / 8 只表示位序
+  // (1 = LSB first,8 = MSB first),两者都是每字节 8 个 DSD 位 —— 此前把 8 当成
+  // "每字节仅 1 个有效位",MSB-first 的文件只解出 1/8 样本(时长不对、音高错乱)
+  const framesPerBlock = Math.floor((blockSizePerChannel * 8) / DECIM);
   let frameBase = 0; // 当前块的第一帧号
   let acc = 0; // 16 位累加器
   let accCount = 0;
@@ -72,18 +73,6 @@ export function dsfToPcm(buf) {
       let ds = 0; // 本通道块内已 decimated 的样本序号
       for (let bp = blockStart; bp < blockEnd; bp++) {
         const byte = buf[bp];
-        if (bitsPerSample === 8) {
-          // 8-bit 打包:每字节只取最高位作为 DSD 样本(表按 MSB-first 映射,k=0 即最高位)
-          acc += table[byte * 8];
-          if (++accCount === DECIM) {
-            const v = Math.round((acc / DECIM) * 32000);
-            acc = 0; accCount = 0;
-            const fi = frameBase + ds++;
-            if (fi < pcmFrames) pcm[fi * channelNum + ch] = v;
-            else { ds = framesPerBlock; break; }
-          }
-          continue;
-        }
         for (let k = 0; k < 8; k++) {
           acc += table[byte * 8 + k];
           if (++accCount === DECIM) {

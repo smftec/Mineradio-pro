@@ -108,13 +108,21 @@
   window.targetVolume = 0.8;
   window.lastNonZeroVolume = 0.8;
   // 音量/静音回显随主窗同步:targetVolume 此前只在 Folia 自己 setVolume 时更新,
-  // 主窗播放条改音量后 Folia 滑条仍显示旧值;取消静音也固定回静态 0.8
-  window.mpro.on('player:state', function () {
+  // 主窗播放条改音量后 Folia 滑条仍显示旧值;取消静音也固定回静态 0.8。
+  // 注意:适配层运行在主窗,而主进程对 player:state 是 broadcastExcept(sender) ——
+  // 主窗自己发的状态自己收不到,只监听 mpro.on('player:state') 是死代码。直接订阅播放器实例
+  function syncVolumeFromPlayer() {
     var p = P(); if (!p) return;
     var v = typeof p.volume === 'number' ? p.volume : 0.8;
     window.targetVolume = v;
     if (v > 0) window.lastNonZeroVolume = v;
-  });
+  }
+  syncVolumeFromPlayer();
+  (function () {
+    var p = P();
+    if (p && typeof p.on === 'function') p.on('state', syncVolumeFromPlayer);
+  })();
+  window.mpro.on('player:state', syncVolumeFromPlayer); // 非主窗宿主(桥转发)场景的兜底
   window.setPlayMode = function (mode) {
     var p = P(); if (!p) return;
     var m = String(mode || '');

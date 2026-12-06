@@ -1,5 +1,5 @@
 // 视图渲染:曲库 / 分类 / 歌单
-import { api, coverUrl, thumbUrl, fmtTime, esc, toast } from './api.js';
+import { api, coverUrl, thumbUrl, fmtTime, esc, toast, confirmDialog } from './api.js';
 
 const DEFAULT_COVER = './assets/default-cover.png';
 
@@ -93,6 +93,14 @@ function ensureDelegation() {
   delegated = true;
   const root = document.getElementById('view-root');
 
+  // 卡片键盘可达:卡片是 div,Enter/空格不会原生触发 click。焦点在卡内的真实按钮上时交给按钮
+  root.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const card = e.target.closest('.card, .wall-card, .home-tile');
+    if (!card || e.target !== card) return;
+    e.preventDefault();
+    card.click();
+  });
   root.addEventListener('click', (e) => {
     const st = tableCtx.state;
     if (!st) return;
@@ -144,6 +152,9 @@ function ensureDelegation() {
       return;
     }
     if (e.target.closest('.act-menu')) {
+      // 必须阻止冒泡:document 上的 click 监听会在同一事件里把刚打开的菜单又关掉
+      // (逐行绑定时代带 stopPropagation,改事件委托时丢失 → ⋯ 按钮点了菜单开又关)
+      e.stopPropagation();
       const t = tableCtx.tracks.find((x) => x.id === id);
       if (t) st.showTrackMenu(e, t, tableCtx.playlistId);
       return;
@@ -227,30 +238,43 @@ function appendBatch() {
 
 // 增量列表注册:渲染后调用;滚动近底部自动追加下一页(行点击走事件委托,无需逐行绑定)
 // 无论本次是否走增量路径,都先摘除上一个监听:换到非增量视图(设置/首页等)时旧监听不得滞留在持久的 #content 上
-export function setupIncrementalList(root, state, tracks, playlistId = null) {
+// onAppend(nodes):追加行补绑行级监听(如歌单拖拽)。
+// 同一视图内的重渲染(歌单重排 / 库变更)保留已加载行数(state._prevRows):否则滚到第 300 行
+// 拖一下就回到第一页、滚动位置被钳回去
+export function setupIncrementalList(root, state, tracks, playlistId = null, onAppend = null) {
   detachIncScroll();
   if (tracks.length <= PAGE_SIZE) return;
   const tbody = root.querySelector('.track-body');
   const sentinel = root.querySelector('#list-more');
   if (!tbody || !sentinel) return;
+  // onAppend 必须显式重置:上一个视图是队列时残留的 moveInQueue 回调会让本视图追加的行
+  // 拖放时去重排播放队列(v3.20 引入)
   Object.assign(listCtx, {
-    tracks, playlistId, state, offset: PAGE_SIZE, tbody, sentinel,
+    tracks, playlistId, state, offset: PAGE_SIZE, tbody, sentinel, onAppend,
     rowHtml: (start, count) => listCtx.tracks.slice(start, start + count)
       .map((t, i) => trackRow(t, start + i, listCtx.state?.playingId)).join(''),
   });
   attachIncScroll();
+  restoreLoadedRows(state);
+}
+
+// 按上一次渲染已加载的行数补齐(仅同一视图内的重渲染)
+function restoreLoadedRows(state) {
+  const target = Math.min(listCtx.tracks.length, Math.max(PAGE_SIZE, !state._navChanged ? (state._prevRows || 0) : 0));
+  while (listCtx.offset < target) appendBatch();
 }
 
 // 队列等自定义行模板的增量注册(行 HTML 由调用方按 (start, count) 提供;
 // onAppend(nodes) 供追加行补绑行级监听,如队列拖拽)
-export function registerIncrementalRows(root, tracks, rowHtml, onAppend = null) {
+export function registerIncrementalRows(root, state, tracks, rowHtml, onAppend = null) {
   detachIncScroll();
   if (tracks.length <= PAGE_SIZE) return;
   const tbody = root.querySelector('.track-body');
   const sentinel = root.querySelector('#list-more');
   if (!tbody || !sentinel) return;
-  Object.assign(listCtx, { tracks, playlistId: null, state: null, offset: PAGE_SIZE, tbody, sentinel, rowHtml, onAppend });
+  Object.assign(listCtx, { tracks, playlistId: null, state, offset: PAGE_SIZE, tbody, sentinel, rowHtml, onAppend });
   attachIncScroll();
+  restoreLoadedRows(state);
 }
 
 // ---------- 网格增量(艺术家/专辑/流派/年代分组卡与唱片墙:此前一次性渲染全部卡片) ----------
@@ -293,7 +317,7 @@ function card(art, isPlaceholder, name, sub, onclickAttr, withPlay) {
   const artEl = isPlaceholder
     ? `<div class="card-art placeholder ${phc}">${ph}</div>`
     : `<img class="card-art" src="${art}" loading="lazy" data-ph="${ph}" data-phc="${phc}">`;
-  return `<div class="card" ${onclickAttr}>
+  return `<div class="card" tabindex="0" role="button" aria-label="${esc(name)}" ${onclickAttr}>
     ${artEl}
     ${withPlay ? `<button class="card-play" ${onclickAttr}><svg viewBox="0 0 24 24" class="ico" style="width:17px;height:17px"><path d="M7 4.5v15l13-7.5z" fill="currentColor" stroke="none"/></svg></button>` : ''}
     <div class="card-name" title="${esc(name)}">${esc(name)}</div>
@@ -519,6 +543,8 @@ function viewRecentPlayed(root, state) {
   setupIncrementalList(root, state, tracks);
   root.querySelector('#btn-play-all')?.addEventListener('click', () => state.playAll(tracks));
   root.querySelector('#btn-clear-history')?.addEventListener('click', async () => {
+    // 清空不可撤销:先确认
+    if (!(await confirmDialog({ title: '清空播放记录', message: '确定清空最近播放记录?播放次数统计会保留。', okText: '清空' }))) return;
     await api.invoke('stats:clearHistory');
     toast('已清空最近播放记录');
     state.reloadStats();
@@ -569,7 +595,11 @@ export function bindDragRows(rows, onMove) {
       e.preventDefault();
       const below = tr.classList.contains('drag-over-below');
       tr.classList.remove('drag-over', 'drag-over-below');
-      if (dragId && tr.dataset.id !== dragId) onMove(dragId, tr.dataset.id, below);
+      // 拖拽源可能来自另一批增量追加的行(每批 bindDragRows 的 dragId 闭包相互独立):
+      // drop 侧回读 dataTransfer 里的源 id,跨批拖放才有效
+      let src = dragId;
+      if (!src) { try { src = e.dataTransfer.getData('text/plain'); } catch { src = ''; } }
+      if (src && tr.dataset.id !== src) onMove(src, tr.dataset.id, below);
       dragId = null;
     });
   });
@@ -590,8 +620,10 @@ function viewPlaylistDetail(root, state, plId) {
     </div>
     ${tracks.length ? trackTable(tracks, state.playingId) : `<div class="empty"><img class="empty-art small" src="./assets/empty-music.png" alt="" draggable="false"><div class="empty-title">歌单还是空的</div><div class="empty-sub">在歌曲上右键 → 添加到歌单</div></div>`}`;
   bindTable(root, state, tracks, plId);
-  setupIncrementalList(root, state, tracks, plId);
-  if (tracks.length > 1) bindDragReorder(root, (f, t, b) => state.reorderPlaylist(pl, f, t, b));
+  const onMove = (f, t, b) => state.reorderPlaylist(pl, f, t, b);
+  // 增量追加的第二页起同样可拖拽重排(此前只有首屏 120 行绑了拖拽)
+  setupIncrementalList(root, state, tracks, plId, tracks.length > 1 ? (nodes) => bindDragRows(nodes, onMove) : null);
+  if (tracks.length > 1) bindDragReorder(root, onMove);
   bindBack(root, state);
   root.querySelector('#btn-play-all')?.addEventListener('click', () => state.playAll(tracks));
   root.querySelector('#btn-rename-pl')?.addEventListener('click', () => state.renamePlaylist(pl));
@@ -614,7 +646,7 @@ export function renderRecordWall(root, state) {
   const cardHtml = (t) => {
     // 卡片展示位用 96px 缩略:全尺寸内嵌封面(常见 1000×1000)逐张解码是首帧卡顿主因
     const cover = thumbUrl(t) || './assets/default-cover.png';
-    return `<div class="wall-card" data-album="${esc(t.album)}" title="${esc(t.album)}">
+    return `<div class="wall-card" tabindex="0" role="button" data-album="${esc(t.album)}" title="${esc(t.album)}">
       <img src="${cover}" loading="lazy" alt="" draggable="false" data-fb>
       <div class="wall-sub">${esc(t.artist)}</div>
       <div class="wall-label">${esc(t.album)}</div>
@@ -634,6 +666,9 @@ export function renderRecordWall(root, state) {
 // ---------- 绑定 ----------
 function bindBack(root, state) {
   root.querySelector('.back-link')?.addEventListener('click', (e) => {
+    // 阻止冒泡:.back-link 自带 data-nav,事件继续冒泡到 #view-root 会再次命中 [data-nav] 委托
+    // → 每次点"返回"渲染两次(分组视图整库重算两遍)
+    e.stopPropagation();
     const nav = e.currentTarget.dataset.nav;
     if (nav === '__playlists') state.navigate('__playlists');
     else state.navigate(nav);
@@ -670,6 +705,39 @@ document.addEventListener('error', (e) => {
   img.dataset.fbDone = '1';
   img.src = './assets/default-cover.png';
 }, true);
+
+// 首页 hero 随播放就地刷新。此前 hero 只在进入首页时求值一次:停在首页按空格、点"随机一首"
+// 或自动切歌后,标题、封面、按钮文案全是旧的;整页重渲又会重建频谱 canvas 与磁贴,故就地改
+export function updateHomeHero(state) {
+  const hero = document.getElementById('view-root')?.querySelector('.home-hero');
+  if (!hero) return false;
+  const player = state.player;
+  const cur = player.current;
+  const playing = player.playing;
+  const cover = cur ? coverUrl(cur) || './assets/default-cover.png' : './assets/default-cover.png';
+  hero.querySelector('.home-kicker').textContent = `MINERADIO PRO · ${playing ? 'NOW PLAYING' : 'MUSIC LIBRARY'}`;
+  const title = hero.querySelector('.home-title');
+  title.textContent = cur?.title || '欢迎回来';
+  title.title = cur?.title || '';
+  hero.querySelector('.home-sub').textContent = cur
+    ? `${cur.artist} · ${cur.album}`
+    : `曲库共 ${state.tracks.length} 首 · 从下面开始你的音乐`;
+  const toggle = hero.querySelector('#hm-toggle');
+  if (toggle) {
+    const svg = toggle.querySelector('svg');
+    if (svg) svg.innerHTML = playing
+      ? '<rect x="6" y="4" width="4.5" height="16" rx="1.2"/><rect x="13.5" y="4" width="4.5" height="16" rx="1.2"/>'
+      : '<path d="M7 4.5v15l13-7.5z" fill="currentColor" stroke="none"/>';
+    const label = toggle.lastChild;
+    if (label && label.nodeType === 3) label.textContent = label.textContent.replace(/暂停|继续播放/, playing ? '暂停' : '继续播放');
+  }
+  const disc = hero.querySelector('#hm-disc');
+  if (disc && disc.getAttribute('src') !== cover) { delete disc.dataset.fbDone; disc.src = cover; }
+  disc?.classList.toggle('spinning', playing);
+  hero.querySelector('.home-visual')?.classList.toggle('drift', !playing);
+  hero.querySelector('.home-eq')?.classList.toggle('live', playing);
+  return true;
+}
 
 // ---------------- Home 大屏首页(原版 hero 语言) ----------------
 export function renderHome(root, state) {
@@ -744,7 +812,7 @@ export function renderHome(root, state) {
         // 磁贴展示位用 96px 缩略(原全尺寸封面逐张解码集中在这几帧)
         const cover2 = thumbUrl(t) || './assets/default-cover.png';
         const big = i < 2;
-        return `<div class="home-tile float" data-album="${esc(t.album)}">
+        return `<div class="home-tile float" tabindex="0" role="button" data-album="${esc(t.album)}">
           <img src="${cover2}" loading="lazy" alt="" draggable="false" data-fb>
           ${big ? `<div class="tile-sub">${esc(t.artist)}</div><div class="tile-label">${esc(t.album)}</div>` : ''}
         </div>`;

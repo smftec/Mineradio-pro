@@ -77,6 +77,11 @@ class Store {
     this._timer = setTimeout(() => this.save(), 400);
   }
 
+  // 仅标脏不排定时写:批量路径(扫描)自行在收尾 flushAll,避免每文件触发一次全量落盘
+  markDirty() {
+    this._dirty = true;
+  }
+
   flushAll() {
     clearTimeout(this._timer);
     if (this._dirty) this.save();
@@ -118,6 +123,7 @@ export function initStores() {
     customCovers: {},
     translation: { enabled: false, endpoint: '', model: '', keyEncrypted: '', targetLang: 'zh-CN' },
     update: { autoCheck: true, customUrl: '', skippedVersion: '', mirror: 'auto', preferredMirror: '' },
+    serverPort: null, // 本地 HTTP 服务端口(固定以保持 origin 稳定,见 server.js)
   });
   stores.library = new Store('library.json', { tracks: {}, folders: [] }, { compact: true });
   stores.playlists = new Store('playlists.json', { lists: [] });
