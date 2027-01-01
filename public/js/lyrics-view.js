@@ -72,6 +72,8 @@ const view = {
 
     // 翻译配置(决定 load 后是否拉取译文)
     this._tranCfg = await api.invoke('translation:getConfig');
+    // await 期间视图可能已被关闭:close() 已清空 unsubs,此处再订阅就是一个无人回收的监听
+    if (!this.el) return;
     this.unsubs.push(api.on('player:state', () => { /* noop,保持生命周期 */ }));
     if (t) await this.load(t.id);
     else el.querySelector('#lv-lyrics').innerHTML = '<div class="empty" style="padding:60px"><img class="empty-art small" src="./assets/empty-music.png" alt="" draggable="false"><div class="empty-title">先播放一首歌吧</div></div>';

@@ -3,6 +3,7 @@
 import electron from 'electron';
 const { safeStorage } = electron;
 import { getStore } from './store.js';
+import { isSafeUrl } from './safe-config.js';
 
 const TIMEOUT_MS = 30_000;
 const MAX_RESPONSE_BYTES = 400_000;
@@ -50,7 +51,19 @@ export function getConfig() {
 export function setConfig(patch = {}) {
   const cfg = getStore('config').data.translation ||= {};
   if (typeof patch.enabled === 'boolean') cfg.enabled = patch.enabled;
-  if (typeof patch.endpoint === 'string') cfg.endpoint = patch.endpoint.trim();
+  let keyCleared = false;
+  if (typeof patch.endpoint === 'string') {
+    const ep = patch.endpoint.trim();
+    if (ep && !isSafeUrl(ep)) {
+      return { ok: false, reason: '翻译服务地址无效:须为 https:// 地址(http 仅限本机回环地址)' };
+    }
+    // 密钥与端点绑定:端点换了 origin 就丢弃已存密钥,避免把原服务的密钥发给另一个服务
+    if (ep !== (cfg.endpoint || '') && originOf(ep) !== originOf(cfg.endpoint || '')) {
+      delete cfg.keyEncrypted;
+      keyCleared = true;
+    }
+    cfg.endpoint = ep;
+  }
   if (typeof patch.model === 'string') cfg.model = patch.model.trim();
   if (typeof patch.targetLang === 'string') cfg.targetLang = patch.targetLang;
   if (typeof patch.apiKey === 'string') {
@@ -62,9 +75,13 @@ export function setConfig(patch = {}) {
       return { ok: false, reason: '系统加密组件不可用,无法安全存储 API Key' };
     }
   }
+  // 同一次提交带了新密钥:不算"被清除"
+  if (typeof patch.apiKey === 'string' && patch.apiKey.trim()) keyCleared = false;
   getStore('config').scheduleSave();
-  return { ok: true };
+  return keyCleared ? { ok: true, keyCleared: true } : { ok: true };
 }
+
+const originOf = (u) => { try { return new URL(u).origin; } catch { return ''; } };
 
 function redact(message) {
   const key = decryptKey();

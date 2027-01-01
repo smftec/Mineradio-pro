@@ -17,6 +17,7 @@ import * as translation from './translation.js';
 import { detectFfmpeg, resetFfmpegCache } from './audio/transcode.js';
 import * as weBridge from './we-bridge.js';
 import * as backup from './backup.js';
+import { sanitizeUpdate, sanitizeFfmpegPath } from './safe-config.js';
 import {
   createMainWindow, createMiniWindow, closeMiniWindow,
   createDesktopLyricsWindow, closeDesktopLyricsWindow, windows, setMiniCollapsed,
@@ -211,10 +212,10 @@ export function registerIpc() {
   // ---- 设置 ----
   ipcMain.handle('config:get', () => getStore('config').data);
   ipcMain.handle('config:set', (_e, patch) => {
-    const cfg = getStore('config').data;
-    deepAssign(cfg, patch);
-    getStore('config').scheduleSave();
-    return cfg;
+    const store = getStore('config');
+    deepAssign(store.data, sanitizeConfigPatch(patch, store.defaults));
+    store.scheduleSave();
+    return store.data;
   });
   ipcMain.handle('app:setLoginItem', (_e, openAtLogin) => {
     try {
@@ -471,6 +472,44 @@ export function registerIpc() {
 }
 
 let lastPlayerState = { trackId: null, playing: false, position: 0, duration: 0 };
+
+// 仅主进程 / 专用通道可写的键:serverPort 由启动流程维护;translation(含加密密钥)只经 translation:set
+const CONFIG_READONLY = new Set(['serverPort', 'translation']);
+
+// config:set 的入参校验。此前任意键、任意值都会被深合并进配置 —— 同源的 Folia iframe
+// 可经 window.parent 写入更新源 / ffmpeg 路径。键白名单 + 形态校验,无效项剥离并留痕
+function sanitizeConfigPatch(patch, defaults) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(patch)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    if (!Object.hasOwn(defaults, k) || CONFIG_READONLY.has(k)) {
+      console.warn('[config] rejected key:', k);
+      continue;
+    }
+    if (k === 'update') { out.update = sanitizeUpdate(v); continue; }
+    if (k === 'ffmpegPath') {
+      const p = sanitizeFfmpegPath(v);
+      if (p === null) { console.warn('[config] rejected ffmpegPath'); continue; }
+      out.ffmpegPath = p;
+      continue;
+    }
+    // 形态校验:对象 / 数组字段不接受异类值;数值须有限(NaN 会让 audio.volume 赋值抛错)
+    const d = defaults[k];
+    const isObj = d && typeof d === 'object';
+    if (isObj && !Array.isArray(d)) {
+      if (!v || typeof v !== 'object' || Array.isArray(v)) { console.warn('[config] rejected (expected object):', k); continue; }
+    } else if (Array.isArray(d)) {
+      if (!Array.isArray(v)) { console.warn('[config] rejected (expected array):', k); continue; }
+    } else if (d !== undefined && typeof v !== typeof d) {
+      console.warn('[config] rejected (type mismatch):', k);
+      continue;
+    }
+    if (typeof v === 'number' && !Number.isFinite(v)) { console.warn('[config] rejected (non-finite):', k); continue; }
+    out[k] = v;
+  }
+  return out;
+}
 
 function deepAssign(target, patch) {
   for (const [k, v] of Object.entries(patch || {})) {

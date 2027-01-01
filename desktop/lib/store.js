@@ -4,7 +4,7 @@ const { app } = electron;
 import { readFileSync, mkdirSync, existsSync, renameSync, openSync, writeSync, fsyncSync, closeSync } from 'node:fs';
 import { join } from 'node:path';
 
-function deepMerge(defaults, src) {
+export function deepMerge(defaults, src) {
   if (!src || typeof src !== 'object') return structuredClone(defaults);
   const out = Array.isArray(defaults) ? [...src] : { ...defaults };
   // 键取并集:默认值里的空对象(如 library.tracks / stats.tracks)承载动态数据,不能丢

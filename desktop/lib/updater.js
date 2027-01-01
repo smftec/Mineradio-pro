@@ -7,12 +7,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getStore } from './store.js';
 import { windows } from './windows.js';
+import { MIRRORS, sanitizeUpdate } from './safe-config.js';
 
 let ready = false;
 let fallbackActive = false; // 镜像轮换期间,单次失败不上报 UI
-
-// 国内镜像(代理 GitHub Releases 资产,含 latest.yml)
-const MIRRORS = ['https://ghfast.top/', 'https://gh-proxy.com/', 'https://gh.llkk.cc/'];
 
 function emit(type, data = {}) {
   const payload = { type, ...data };
@@ -41,7 +39,8 @@ function stripHtml(html) {
 }
 
 function applyFeedUrl() {
-  const cfg = getStore('config').data.update || {};
+  // 使用处再校验:配置里的更新源 / 镜像只有在合法地址或内置镜像范围内才生效
+  const cfg = sanitizeUpdate(getStore('config').data.update || {});
   if (cfg.customUrl) {
     autoUpdater.setFeedURL({ provider: 'generic', url: cfg.customUrl });
     return;
@@ -78,6 +77,7 @@ export function currentVersion() {
 
 // 候选镜像顺序:auto → preferredMirror 优先,其次直连 + 其余镜像;off → 仅直连
 function buildCandidates(cfg) {
+  cfg = sanitizeUpdate(cfg || {});
   if (cfg.customUrl || cfg.mirror === 'off') return [null];
   if (cfg.mirror && cfg.mirror !== 'auto' && cfg.mirror !== 'direct') {
     return [cfg.mirror, null];

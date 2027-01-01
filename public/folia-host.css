@@ -1,7 +1,11 @@
-/* 仅保留本构建实际存在的元素所需规则。原版上游 DOM(desktop-window-shell/desktop-titlebar/
-   folia-titlebar-controls/folia-floating-*/fullscreen-diy-zone/top-right/update-modal 等)在本构建
+/* 仅保留本构建实际存在的元素所需规则。原版上游 DOM(desktop-window-shell、desktop-titlebar、
+   folia-titlebar-controls、folia-floating-* 系列、fullscreen-diy-zone、top-right、update-modal 等)在本构建
    中不存在,相关 61 行死规则已移除(2026-11-28 全量核实:index.html 与 JS 动态创建均无这些节点)。
-   主 UI 隐藏由 app.css 的 body.folia-interface-active #playerbar/#body/#toast-wrap 承担。 */
+   主 UI 隐藏由 app.css 的 body.folia-interface-active #playerbar/#body/#toast-wrap 承担。
+   注意:注释里绝不能出现"星号后面紧跟斜杠"的写法。此前类名 folia-floating-*(带通配星号)后面
+   直接跟了斜杠,注释在那里提前终止,后面的说明文字被当成选择器,把紧随其后的
+   #folia-interface 基础规则整条吞掉,Folia 容器因此失去 position:fixed,界面退化成
+   底部 150px 的一条(v3.13 引入,v3.22 修复;scripts 里的样式表规则丢失检测会守住这一点)。 */
 /* Keep the original player mounted: audio and desktop lyrics retain ownership. */
 #folia-interface{position:fixed;inset:0;z-index:450;background:#171719;overflow:hidden;color:#dedee3}
 #folia-interface[hidden]{display:none!important}

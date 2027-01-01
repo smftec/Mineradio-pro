@@ -25,16 +25,33 @@ export class ShaderEngine {
     this._initGL();
     // GPU 上下文丢失(GPU 崩溃/驱动重置/上下文数量回收):
     // preventDefault 允许恢复;丢失期间 ok=false,render() 直接跳过,不再错误风暴
-    canvas.addEventListener('webglcontextlost', (e) => {
-      e.preventDefault();
-      this.ok = false;
-    }, false);
-    canvas.addEventListener('webglcontextrestored', () => {
+    // 监听挂在画布上:同一画布每切一次着色器模式就新建一个引擎,退役时必须摘除(dispose)
+    this._onLost = (e) => { e.preventDefault(); this.ok = false; };
+    this._onRestored = () => {
       this.programs = {};
       this.failed = [];
       this._initGL();
       if (this.ok && this.current) this.use(this.current); // 重编译当前效果
-    }, false);
+    };
+    canvas.addEventListener('webglcontextlost', this._onLost, false);
+    canvas.addEventListener('webglcontextrestored', this._onRestored, false);
+  }
+
+  // 引擎退役(切换模式 / 关闭歌词视图)。GL → GL 切换复用同一个画布与上下文:
+  // 不清理的话,旧引擎的着色器程序 / 缓冲 / 纹理常驻显存,画布上的上下文事件监听与被它们
+  // 闭包引用的旧引擎实例也随切换次数累积(19 模式循环一轮 = 16 个泄漏的引擎)
+  dispose() {
+    this.canvas.removeEventListener('webglcontextlost', this._onLost, false);
+    this.canvas.removeEventListener('webglcontextrestored', this._onRestored, false);
+    const gl = this.gl;
+    if (gl && !gl.isContextLost()) {
+      for (const { prog } of Object.values(this.programs)) gl.deleteProgram(prog);
+      if (this.vbo) gl.deleteBuffer(this.vbo);
+      if (this.specTex) gl.deleteTexture(this.specTex);
+    }
+    this.programs = {};
+    this.ok = false;
+    this.active = false;
   }
 
   _initGL() {
@@ -227,7 +244,7 @@ export function attachEngine(engine) {
     };
     raf = requestAnimationFrame(loop);
   }
-  return () => engines.delete(engine);
+  return () => { engines.delete(engine); engine.dispose(); };
 }
 
 // 引擎可用性探测(GPU 不可用 → 回退 Canvas2D)
@@ -247,4 +264,11 @@ export function applyDprCap(cap) {
   if (cap !== 'auto' && (!Number.isFinite(v) || v <= 0)) return;
   globalDprCap = v;
   for (const e of engines) e.setDprCap(v);
+}
+
+// 当前生效的像素比上限(auto → 跟随系统但不超过 1.5)。Canvas2D 可视化与 WebGL 引擎共用:
+// 此前 2D 画布写死 min(devicePixelRatio, 2),设置页的"渲染分辨率"对三种 2D 模式不生效,
+// 2x 屏上全屏 2D 画布比同档位的 WebGL 多渲染约 78% 的像素
+export function effectiveDpr() {
+  return Math.min(window.devicePixelRatio || 1, globalDprCap || 1.5);
 }

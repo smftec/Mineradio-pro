@@ -117,7 +117,9 @@ function pruneCache() {
 // worker 不可用(极端环境/asar 限制)时回退到主进程内联解码,功能不劣化
 let dsfWorker = null;
 let dsfJobSeq = 0;
-let dsfWorkerBroken = false; // worker 加载失败/崩溃后置位:后续请求直接走内联回退
+// worker 加载失败 / 崩溃后的冷却截止时间:期间新请求直接走内联回退,过后重新尝试 worker。
+// 不设成永久降级 —— 一次偶发崩溃不该让此后所有 DSF 都在主线程内联解码(大文件会冻结界面)
+let dsfWorkerBrokenUntil = 0;
 const dsfJobs = new Map(); // jobId → settle:worker 被 terminate 时把挂起任务全部结算
 
 function killDsfWorker(reason = new Error('DSF 解码线程异常')) {
@@ -131,7 +133,7 @@ function killDsfWorker(reason = new Error('DSF 解码线程异常')) {
 }
 
 function getDsfWorker() {
-  if (dsfWorkerBroken) return null;
+  if (Date.now() < dsfWorkerBrokenUntil) return null;
   if (dsfWorker) return dsfWorker;
   try {
     const w = new Worker(join(__dirname, 'dsf-worker.js'));
@@ -168,7 +170,7 @@ function decodeDsf(filePath, tmpPath) {
       dsfJobs.delete(jobId);
       w.removeListener('message', onMsg);
       // worker 加载失败/崩溃(非超时、非解码本身报错):本次回退内联,之后不再尝试 worker
-      if (!ok && val?.workerFail) { dsfWorkerBroken = true; inline(); return; }
+      if (!ok && val?.workerFail) { dsfWorkerBrokenUntil = Date.now() + 60_000; inline(); return; }
       ok ? resolve(val) : reject(val);
     };
     const timer = setTimeout(() => {

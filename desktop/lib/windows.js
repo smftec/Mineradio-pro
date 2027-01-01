@@ -206,10 +206,9 @@ export function createMiniWindow() {
   });
   win.on('closed', () => {
     windows.mini = null;
-    // 迷你模式下主窗是隐藏的:mini 被关掉(Alt+F4 / 任务栏关闭)后若不找回主窗,
-    // 应用就成了没有任务栏入口、也没有托盘图标的纯后台进程
+    // 主窗已不在:应用正在退出(关主窗会连带销毁 mini,随后 window-all-closed 触发 quit),无事可做
     const main = windows.main;
-    if (!main || main.isDestroyed()) { app.quit(); return; }
+    if (!main || main.isDestroyed() || quitting) return;
     if (!main.isVisible()) { main.show(); main.focus(); }
   });
   windows.mini = win;

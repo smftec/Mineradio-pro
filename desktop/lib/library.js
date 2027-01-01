@@ -21,7 +21,7 @@ let purgeAfterScan = new Set(); // 扫描期间被移除的文件夹:收尾时�
 let readyPromise = Promise.resolve(); // 首批全量索引就绪(lib:getAll 等启动期读取须等待)
 const offline = new Set(); // 根目录暂不可达的曲库文件夹(pathKey):其下曲目保留不删
 
-const pathKey = (p) => String(p).toLowerCase().replace(/[\\/]+$/, '');
+const pathKey = (p) => String(p).toLowerCase().replace(/\//g, '\\').replace(/[\\/]+$/, ''); // 统一分隔符:备份里的路径可能是正斜杠
 const isUnder = (path, keys) => {
   const p = pathKey(path);
   for (const k of keys) if (p === k || p.startsWith(k + '\\')) return true;
@@ -217,20 +217,30 @@ export async function scanFolders(folders) {
 // 根目录不可达(外置盘未挂载 / NAS 未就绪)≠ 文件被删。按根目录判定一次:其下曲目
 // 原样保留(否则开机自启时该盘曲目被整库抹掉,歌单与收藏引用悬空),也避免对不可达的
 // 网络路径逐文件 existsSync —— 同步调用会冻结主线程直到 SMB 超时。探测走线程池 + 超时
-let probing = false;
+// 每个文件夹各自保留进行中的探测:主机离线时 OS 层的 stat 可能挂几十秒,期间复用同一个
+// Promise,不反复发起新请求。此前是全局单飞标志 —— 挂死的 NAS 会让排在它后面的正常本地盘
+// 也被直接判成"不可达",且 20 秒回探每次都撞上仍在挂起的标志,那个本地盘永远恢复不了
+const probes = new Map(); // pathKey → 进行中的 stat
+function probeFolder(dir) {
+  const key = pathKey(dir);
+  let p = probes.get(key);
+  if (!p) {
+    p = stat(dir).then(() => true, () => false).finally(() => probes.delete(key));
+    probes.set(key, p);
+  }
+  return p;
+}
 async function isReachable(dir) {
-  if (probing) return false; // 上次探测未结算(主机离线时 OS 超时很长):不叠加挂起的线程池请求
-  probing = true;
   let timer;
   try {
-    const p = stat(dir).then(() => true, () => false).finally(() => { probing = false; });
-    // 超时不宜长:探测排在索引加载之前,每个离线文件夹都会让启动多等一个超时周期
-    return await Promise.race([p, new Promise((r) => { timer = setTimeout(() => r(false), 1500); })]);
+    // 超时不宜长:探测排在索引加载之前,离线文件夹会让启动多等一个超时周期
+    return await Promise.race([probeFolder(dir), new Promise((r) => { timer = setTimeout(() => r(false), 1500); })]);
   } finally { clearTimeout(timer); }
 }
 async function refreshOffline(folders) {
   offline.clear();
-  for (const f of folders) if (!(await isReachable(f))) offline.add(pathKey(f)); // 串行:isReachable 单飞
+  const res = await Promise.all(folders.map(isReachable)); // 并行:多个文件夹的超时不叠加
+  folders.forEach((f, i) => { if (!res[i]) offline.add(pathKey(f)); });
   return offline;
 }
 

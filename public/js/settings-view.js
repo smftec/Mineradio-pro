@@ -428,18 +428,26 @@ async function bindSettings(root, state) {
   });
 
   // ffmpeg 路径
+  const saveFfmpeg = async () => {
+    const p = root.querySelector('#set-ffmpeg').value.trim();
+    // 主进程只接受"留空"或 .exe 的绝对路径;这里先行提示,避免"已保存"却实际被剥离
+    if (p && (!/^[a-z]:[\\/]|^\\\\/i.test(p) || !/\.exe$/i.test(p))) {
+      throw new Error('路径无效:请填写 ffmpeg.exe 的完整路径(例如 D:\\tools\\ffmpeg.exe),留空则自动检测');
+    }
+    await api.invoke('config:set', { ffmpegPath: p });
+  };
   root.querySelector('#set-ffmpeg-save').addEventListener('click', async () => {
     try {
-      await api.invoke('config:set', { ffmpegPath: root.querySelector('#set-ffmpeg').value.trim() });
+      await saveFfmpeg();
       toast('ffmpeg 路径已保存');
     } catch (e) {
-      toast('保存失败:' + (e?.message || e), 4000);
+      toast(e?.message || '保存失败', 5000);
     }
   });
   root.querySelector('#set-ffmpeg-check').addEventListener('click', async () => {
     const box = root.querySelector('#ffmpeg-status');
     try {
-      await api.invoke('config:set', { ffmpegPath: root.querySelector('#set-ffmpeg').value.trim() });
+      await saveFfmpeg();
       const r = await api.invoke('app:checkFfmpeg');
       box.innerHTML = r.found
         ? `<span style="color:#4ade80">✓ 检测到 ffmpeg(${esc(r.path)})</span>`
@@ -621,25 +629,29 @@ async function bindSettings(root, state) {
     toast(e.target.checked ? '歌词翻译已开启' : '歌词翻译已关闭');
     if (!r.ok) toast(r.reason || '保存失败', 4000);
   });
+  const tranForm = () => ({
+    endpoint: root.querySelector('#set-tran-endpoint').value,
+    model: root.querySelector('#set-tran-model').value,
+    targetLang: root.querySelector('#set-tran-lang').value,
+    apiKey: root.querySelector('#set-tran-key').value,
+  });
   root.querySelector('#btn-tran-save').addEventListener('click', async () => {
-    const r = await api.invoke('translation:set', {
-      endpoint: root.querySelector('#set-tran-endpoint').value,
-      model: root.querySelector('#set-tran-model').value,
-      targetLang: root.querySelector('#set-tran-lang').value,
-      apiKey: root.querySelector('#set-tran-key').value,
-    });
-    toast(r.ok ? '翻译设置已保存' : (r.reason || '保存失败'));
+    const r = await api.invoke('translation:set', tranForm());
+    // 端点换了服务(origin)时主进程会丢弃原密钥:明确告知,而不是让用户以为密钥还在
+    toast(!r.ok ? (r.reason || '保存失败')
+      : r.keyCleared ? '翻译设置已保存;服务地址已变更,原 API Key 已清除,请重新输入'
+        : '翻译设置已保存', r.keyCleared ? 6000 : 2600);
+    if (r.ok && r.keyCleared) root.querySelector('#set-tran-key').value = '';
   });
   root.querySelector('#btn-tran-test').addEventListener('click', async () => {
     const box = root.querySelector('#tran-status');
     box.innerHTML = '<div class="val"><span class="spin-icon"></span> 正在测试连接…</div>';
-    // 先保存当前表单再测试(确保测试的是填入的配置)
-    await api.invoke('translation:set', {
-      endpoint: root.querySelector('#set-tran-endpoint').value,
-      model: root.querySelector('#set-tran-model').value,
-      targetLang: root.querySelector('#set-tran-lang').value,
-      apiKey: root.querySelector('#set-tran-key').value,
-    });
+    // 先保存当前表单再测试(确保测试的是填入的配置);保存被拒(地址无效)就不拿旧配置去测
+    const saved = await api.invoke('translation:set', tranForm());
+    if (!saved?.ok) {
+      box.innerHTML = `<div class="val" style="color:var(--danger)">${esc(saved?.reason || '保存失败')}</div>`;
+      return;
+    }
     const r = await api.invoke('translation:test');
     box.innerHTML = `<div class="val" style="color:${r.ok ? '#4ade80' : 'var(--danger)'}">${r.ok ? '✓' : '✕'} ${esc(r.message)}</div>`;
   });
@@ -674,8 +686,13 @@ async function bindSettings(root, state) {
   });
   root.querySelector('#set-save-url').addEventListener('click', () => {
     const url = root.querySelector('#set-custom-url').value.trim();
-    api.invoke('config:set', { update: { customUrl: url } });
-    toast(url ? '自定义更新源已保存' : '已恢复使用默认 GitHub 更新源');
+    // 与主进程同一规则(https,或本机回环的 http):先行提示,避免"已保存"却实际被剥离
+    if (url && !/^https:\/\/\S+$/i.test(url) && !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?([/?#]|$)/i.test(url)) {
+      toast('更新源地址无效:须为 https:// 地址(http 仅限本机回环地址)', 5000);
+      return;
+    }
+    api.invoke('config:set', { update: { customUrl: url } }).catch(() => {});
+    toast(url ? '自定义更新源已保存(仅使用你信任的来源)' : '已恢复使用默认 GitHub 更新源');
   });
   root.querySelector('#set-mirror').addEventListener('change', (e) => {
     api.invoke('config:set', { update: { mirror: e.target.value } });

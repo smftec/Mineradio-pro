@@ -12,16 +12,15 @@ export function registerSpectrum(canvas, { bars = 24 } = {}) {
   return () => registries.delete(entry);
 }
 
-function roundRect(c, x, y, w, h, r) {
+// 把一根圆角柱追加到当前路径(不 beginPath / 不 fill):所有柱合并进一条路径后一次填充
+function traceRoundRect(c, x, y, w, h, r) {
   const rr = Math.min(r, w / 2, h / 2);
-  c.beginPath();
   c.moveTo(x + rr, y);
   c.arcTo(x + w, y, x + w, y + h, rr);
   c.arcTo(x + w, y + h, x, y + h, rr);
   c.arcTo(x, y + h, x, y, rr);
   c.arcTo(x, y, x + w, y, rr);
   c.closePath();
-  c.fill();
 }
 
 let lastIdleFrame = 0;
@@ -45,23 +44,30 @@ function frame(now) {
         c2d.clearRect(0, 0, w, h);
         if (!spec) continue;
         const usable = Math.floor(spec.length * 0.62); // 高频段几乎无声,忽略
+        // 对数频率分段(贴合听感):边界只取决于柱数与频谱长度,缓存而不在每帧重算幂
+        if (r.edgeLen !== spec.length) {
+          r.edgeLen = spec.length;
+          r.edges = Array.from({ length: bars + 1 }, (_, i) => Math.floor(Math.pow(i / bars, 1.6) * usable));
+        }
+        const edges = r.edges;
         const gap = 3;
         const bw = (w - gap * (bars - 1)) / bars;
         const grad = c2d.createLinearGradient(0, h, 0, 0);
         grad.addColorStop(0, 'rgba(124, 92, 255, .95)');
         grad.addColorStop(1, 'rgba(53, 224, 255, .95)');
         c2d.fillStyle = grad;
+        c2d.beginPath();
         for (let i = 0; i < bars; i++) {
-          // 对数频率分段(贴合听感)
-          const start = Math.floor(Math.pow(i / bars, 1.6) * usable);
-          const end = Math.max(start + 1, Math.floor(Math.pow((i + 1) / bars, 1.6) * usable));
+          const start = edges[i];
+          const end = Math.min(usable, Math.max(start + 1, edges[i + 1]));
           let peak = 0;
-          for (let j = start; j < end && j < usable; j++) peak = Math.max(peak, spec[j]);
+          for (let j = start; j < end; j++) { const x = spec[j]; if (x > peak) peak = x; }
           const v = Math.pow(peak / 255, 1.15);
           if (v < 0.015) continue; // 静音柱不绘制
           const bh = Math.max(3, v * (h - 5));
-          roundRect(c2d, i * (bw + gap), h - bh, bw, bh, 2.5);
+          traceRoundRect(c2d, i * (bw + gap), h - bh, bw, bh, 2.5);
         }
+        c2d.fill();
       }
     }
   } catch (err) {

@@ -327,11 +327,11 @@ function bindPlaybar() {
   player.on('track', ({ track }) => { updatePlaybarTrack(track); if (state.view === 'home') updateHomeHero(state); });
   player.on('state', () => { updatePlayState(); updateProgressUI(); if (state.view === 'home') updateHomeHero(state); });
   player.on('tick', () => updateProgressUI());
-  player.on('queue', () => { if (state.view === 'queue') renderQueueView(document.getElementById('view-root')); });
+  player.on('queue', () => { if (state.view === 'queue') rerenderQueueView(); });
   // 队列视图跟随播放:切歌后重渲染并让正在播放行滚入视野(nearest 只在不可见时滚动)
   player.on('track', () => {
     if (state.view !== 'queue') return;
-    renderQueueView(document.getElementById('view-root'));
+    rerenderQueueView();
     const row = [...document.querySelectorAll('#view-root tr[data-id]')].find((tr) => tr.dataset.id === state.playingId);
     row?.scrollIntoView({ block: 'nearest' });
   });
@@ -807,6 +807,16 @@ function kbdPlay() {
 // ---------------- 播放队列视图 ----------------
 // 行点击/右键/移除走 #view-root 事件委托(state.view==='queue' 分支);
 // 大队列接入增量渲染(此前一次性渲染全部行并逐行绑定)
+// 队列视图的就地重渲染(队列变更 / 切歌)。这条路径不经过 state.render():必须在这里声明
+// "同一视图内的重渲染"并记录已加载行数,否则增量列表读到的是上一次导航留下的旧状态,
+// 已加载的行会被丢回第一页(v3.21 的保留逻辑此前只对经过 state.render() 的路径生效)
+function rerenderQueueView() {
+  const root = document.getElementById('view-root');
+  state._prevRows = root.querySelectorAll('.track-body tr[data-id]').length;
+  state._navChanged = false;
+  renderQueueView(root);
+}
+
 function renderQueueView(root) {
   if (!player.queue.length) {
     root.innerHTML = `<div class="view-head"><h1>播放队列</h1></div>

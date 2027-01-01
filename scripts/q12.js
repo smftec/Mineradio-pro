@@ -60,12 +60,13 @@
   st.player.next(); await sleep(450);
   out.heroTitleFollowsTrack = document.querySelector('#view-root .home-title')?.textContent === (st.player.current?.title || '欢迎回来');
   out.heroTitleChanged = document.querySelector('#view-root .home-title')?.textContent !== hero0;
-  // 碟片封面:就地刷新的结果须与整页重渲染(renderHome)的结果逐字节一致
+  // 碟片封面:就地刷新的结果须与整页重渲染(renderHome)的结果一致。
+  // 模板在暂停态写作 class="home-disc ",就地更新得到 class="home-disc":画面上没有差别,比对时归一
   const discInPlace = document.getElementById('hm-disc')?.getAttribute('src');
-  const heroHtmlInPlace = document.querySelector('#view-root .home-hero')?.innerHTML.replace(/<canvas[^>]*>.*?<\/canvas>/s, '');
+  const heroHtml = () => document.querySelector('#view-root .home-hero')?.innerHTML.replace(/<canvas[^>]*>.*?<\/canvas>/s, '').replace(/\s+"/g, '"');
+  const heroHtmlInPlace = heroHtml();
   st.render(); await sleep(120);
-  out.heroDiscFollowsTrack = discInPlace === document.getElementById('hm-disc')?.getAttribute('src')
-    && heroHtmlInPlace === document.querySelector('#view-root .home-hero')?.innerHTML.replace(/<canvas[^>]*>.*?<\/canvas>/s, '');
+  out.heroDiscFollowsTrack = discInPlace === document.getElementById('hm-disc')?.getAttribute('src') && heroHtmlInPlace === heroHtml();
   // 播放/暂停文案与状态同步
   const wasPlaying = st.player.playing;
   st.player.toggle(); await sleep(200);
@@ -93,8 +94,14 @@
   st.navigate('queue'); await sleep(120);
   await loadMore();
   const before = rowsLoaded();
+  // 播放事件走的是直接重渲染路径(不经过 state.render()):移除一首后应恰好多出的一行消失(240 → 239),
+  // 随后切歌也不得把已加载的行丢回第一页。v3.21 的保留逻辑只在经过 state.render() 的路径上生效,
+  // 这一步当时靠时序巧合通过;v3.22 改为在这条真实路径上做精确断言
   st.player.removeAt(st.player.queue.length - 1); await sleep(200);
-  out.queueRowsPreserved = rowsLoaded() >= before - 1 && rowsLoaded() > 120;
+  const afterRemove = rowsLoaded();
+  st.player.next(); await sleep(450);
+  // 移除后列表从下一页补一行进来:已加载行数应保持不变(240),而不是掉回第一页的 120
+  out.queueRowsPreserved = afterRemove === before && before > 120 && rowsLoaded() === afterRemove;
 
   // 7. 清空队列需要确认;Esc 取消后队列完好
   const qn0 = st.player.queue.length;
@@ -150,7 +157,7 @@
   out.origin = location.origin;
   out.visibility = document.visibilityState;
   out.stablePort = /:47803$/.test(location.origin) || /127\.0\.0\.1:\d+/.test(location.origin);
-  try { localStorage.setItem('mpro-q12-probe', '1'); out.lsWritable = true; } catch (e) { out.lsWritable = false; }
+  try { localStorage.setItem('mpro-q12-probe', '1'); out.lsWritable = true; localStorage.removeItem('mpro-q12-probe'); } catch (e) { out.lsWritable = false; }
 
   // 还原
   st.player.setVolume(vol0);

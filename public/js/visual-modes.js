@@ -3,7 +3,7 @@
 import { player } from './player.js';
 import { SHADER_IDS } from './shaders.js';
 export { SHADER_IDS };
-import { ShaderEngine, attachEngine, webglAvailable } from './webgl-engine.js';
+import { ShaderEngine, attachEngine, webglAvailable, effectiveDpr } from './webgl-engine.js';
 
 let glProbe = null;
 function probeGL() {
@@ -15,6 +15,8 @@ function probeGL() {
         // 探测 canvas 是 detached 的,上下文会常驻占用浏览器 WebGL 上下文配额(上限 ~16),显式释放
         test.gl?.getExtension('WEBGL_lose_context')?.loseContext();
       }
+      // 引擎挂在探测画布上的上下文事件监听一并摘除(否则每次启动泄漏一对永不触发的监听)
+      test.dispose();
     } catch { glProbe = 'no'; }
   }
   return glProbe;
@@ -58,13 +60,14 @@ export function registerVisual(canvas, { mode = 'particles', params = null } = {
       if (!engine.use(mode)) {
         // 目标效果编译失败:换任一已编译成功的效果
         const alt = engine.listOk()[0];
-        if (!alt || !engine.use(alt)) return () => {};
+        if (!alt || !engine.use(alt)) { engine.dispose(); return () => {}; }
       }
       engine.active = true;
       return attachEngine(engine);
     }
     // WebGL 初始化失败(gl 为 null,未消耗上下文):可以安全回落 2D
     canvasCtxType.set(canvas, '2d');
+    engine.dispose();
   }
   const unreg = registerVisualizer(canvas, { mode: FACTORIES[mode] ? mode : 'particles' });
   return unreg;
@@ -300,7 +303,7 @@ function startLoop() {
           // WebGL 引擎每帧同步,2D 路径此前固定 1280×720
           if (now - (r._lastSizeCheck || 0) > 500) {
             r._lastSizeCheck = now;
-            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            const dpr = effectiveDpr(); // 与 WebGL 引擎同一档位,跟随设置页"渲染分辨率"
             const cw = r.canvas.clientWidth, ch = r.canvas.clientHeight;
             if (cw && ch) {
               const tw = Math.min(Math.floor(cw * dpr), 8192), th = Math.min(Math.floor(ch * dpr), 8192);
