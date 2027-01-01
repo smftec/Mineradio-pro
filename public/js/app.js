@@ -1284,16 +1284,23 @@ function bindUpdateEvents() {
   const setBadgeState = (cls) => {
     badge.className = 'tb-btn update-badge ' + cls;
     badge.classList.toggle('hidden', cls === 'idle' || cls === 'not-available');
+    // 上一轮下载中途失败后进度环停在半截:新一轮检查/发现更新时归零,转圈时不带残缺的弧
+    if (cls === 'checking' || cls === 'has-update') {
+      const ring = badge.querySelector('.ring-progress');
+      if (ring) ring.style.strokeDashoffset = '100';
+    }
   };
   api.on('update:event', (ev) => {
     state.updateState = ev;
     switch (ev.type) {
       case 'checking': setBadgeState('checking'); break;
+      case 'dev-mode': setBadgeState('idle'); break; // 开发模式:检查立即结束,徽标不能停在转圈
       case 'available':
         setBadgeState('has-update');
         toast(`发现新版本 v${ev.version},可到设置中下载更新`, 5000);
         break;
       case 'not-available': setBadgeState('idle'); break;
+      case 'skipped': setBadgeState('idle'); break; // 最新版本已被跳过:同样是终态
       case 'progress':
         setBadgeState('downloading');
         // 进度环:percent → stroke-dashoffset(周长 100)

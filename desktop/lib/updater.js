@@ -11,6 +11,9 @@ import { MIRRORS, sanitizeUpdate } from './safe-config.js';
 
 let ready = false;
 let fallbackActive = false; // 镜像轮换期间,单次失败不上报 UI
+// 静默重检:下载换源后要重新取一次更新信息(electron-updater 的 downloadUpdate() 沿用检测阶段缓存的
+// 源信息,setFeedURL 只清客户端不清缓存),期间的 checking / available 事件只供内部消费,不上报界面
+let quiet = false;
 
 function emit(type, data = {}) {
   const payload = { type, ...data };
@@ -167,6 +170,12 @@ async function downloadUpdateInner() {
         applyFeedUrl(); // 直连(GitHub)
         emit('progress-hint', { message: '正在直连 GitHub 下载…' });
       }
+      // 以当前源重新取更新信息:不重检的话,下面这次下载仍会从上一个失败的源取
+      // (v3.25 实测:三个候选全部请求同一个地址,镜像从未收到安装包请求)
+      quiet = true;
+      let found = null;
+      try { found = await checkOnce(); } finally { quiet = false; }
+      if (found !== 'available') throw new Error('该源未提供可更新的版本');
       await downloadOnce();
       if (mirror) {
         cfg.preferredMirror = mirror;
@@ -219,19 +228,25 @@ function humanError(e) {
 export function initUpdater({ autoCheckDelayMs = 10_000 } = {}) {
   autoUpdater.autoDownload = false; // 用户确认后才开始下载
   autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.disableWebInstaller = true; // 发行的是完整安装包(generic 源);electron-updater 提示该开关将来默认为 true,先行显式声明
 
-  autoUpdater.on('checking-for-update', () => emit('checking'));
+  autoUpdater.on('checking-for-update', () => { if (!quiet) emit('checking'); });
   autoUpdater.on('update-available', (info) => {
+    if (quiet) return;
     const skipped = getStore('config').data.update.skippedVersion;
-    if (!skipped || skipped !== info.version) {
-      emit('available', {
-        version: info.version,
-        releaseDate: info.releaseDate,
-        releaseNotes: stripHtml(notesText(info.releaseNotes)),
-      });
+    if (skipped && skipped === info.version) {
+      // 被跳过的版本也要给界面一个终态:此前既不发 available 也不发 not-available,
+      // 手动检查后设置页与角标永远停在"正在检查…"(打包版专属路径,v3.25 修复)
+      emit('skipped', { version: info.version });
+      return;
     }
+    emit('available', {
+      version: info.version,
+      releaseDate: info.releaseDate,
+      releaseNotes: stripHtml(notesText(info.releaseNotes)),
+    });
   });
-  autoUpdater.on('update-not-available', (info) => emit('not-available', { version: info.version }));
+  autoUpdater.on('update-not-available', (info) => { if (!quiet) emit('not-available', { version: info.version }); });
   autoUpdater.on('download-progress', (p) => emit('progress', {
     percent: p.percent,
     transferred: p.transferred,

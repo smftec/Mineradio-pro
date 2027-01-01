@@ -733,7 +733,12 @@ export function renderUpdateStatus(root, us) {
         <button class="btn primary" id="upd-install">重启并安装</button>`);
       break;
     case 'not-available':
-      rows.push(`<div class="val">已是最新版本 ✓</div>`);
+      rows.push('<div class="val">已是最新版本 ✓</div>');
+      break;
+    case 'skipped':
+      // 最新版本此前被跳过:给出明确终态(此前这个版本既不发"有更新"也不发"已是最新",页面停在"正在检查…")
+      rows.push(`<div class="val">最新版本为 v${esc(us.version)}(已跳过)</div>`,
+        `<button class="btn" id="upd-unskip">仍要更新到 v${esc(us.version)}</button>`);
       break;
     case 'dev-mode':
       rows.push(`<div class="val" style="color:var(--accent2)">${esc(us.message || '开发模式下自动更新不可用')}</div>`);
@@ -752,6 +757,11 @@ export function renderUpdateStatus(root, us) {
     await api.invoke('update:skip', us.version);
     toast(`已跳过 v${us.version},可在更新源变化后再检查`);
     renderUpdateStatus(root, { type: 'idle' });
+  });
+  box.querySelector('#upd-unskip')?.addEventListener('click', async () => {
+    await api.invoke('update:skip', ''); // 空串 = 取消跳过
+    toast(`已取消跳过 v${us.version},正在重新检查`);
+    root.querySelector('#btn-check-update')?.click(); // 复用"检查更新"按钮的入口(state.checkUpdate)
   });
 }
 

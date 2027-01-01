@@ -28,6 +28,22 @@ app.whenReady().then(async () => {
     cfg.save();
     const liveSession = JSON.parse(JSON.stringify(cfg.data.session));
 
+    // 1b. 导出:结构完整;会话不写入备份;三个数据仓原样带出
+    const exportFile = path.join(tmp, 'export.json');
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: exportFile });
+    const savedPath = await backup.exportBackup(null);
+    const exported = JSON.parse(fs.readFileSync(exportFile, 'utf8'));
+    out.exportWritten = savedPath === exportFile && exported.app === 'mineradio-pro' && exported.schema === 1;
+    out.exportOmitsSession = !('session' in exported.config) && exported.config.theme === 'light' && exported.config.volume === 0.42;
+    out.exportHasStores = Object.keys(exported.library.tracks).length === Object.keys(store.stores.library.data.tracks).length
+      && Array.isArray(exported.playlists.lists) && !!exported.stats && typeof exported.stats.tracks === 'object';
+    // 导出 → 恢复 往返:先改动本机配置,再用刚导出的文件恢复,应回到导出时的状态
+    Object.assign(cfg.data, { theme: 'dark', volume: 0.99 });
+    cfg.save();
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [exportFile] });
+    const round = await backup.importBackup(null);
+    out.exportImportRoundTrip = round?.ok === true && store.stores.config.data.theme === 'light' && store.stores.config.data.volume === 0.42;
+
     // 2. 一份"旧版本 / 别的机器"备份:缺新键,夹带不该被采用的本机项,以及畸形条目
     const payload = {
       app: 'mineradio-pro', schema: 1, exportedAt: new Date().toISOString(),

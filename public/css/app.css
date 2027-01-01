@@ -272,6 +272,8 @@ tr.playing .t-cover { box-shadow: 0 0 0 1.5px var(--accent2), 0 2px 12px rgba(va
 .t-actions { width: 76px; text-align: right; white-space: nowrap; }
 .t-actions button { opacity: 0; transition: opacity var(--t-fast), background var(--t-fast); }
 tr:hover .t-actions button { opacity: 1; }
+/* 播放行的高亮落在操作格上会是一块空底(按钮未悬停不可见):非悬停时不给该格上色 */
+.track-table tr.playing:not(:hover) .t-actions { background: transparent; }
 
 /* 键盘导航高亮 */
 .track-table tr.kbd-active td { background: rgba(var(--accent-rgb), .13); box-shadow: inset 2px 0 0 var(--accent2); }

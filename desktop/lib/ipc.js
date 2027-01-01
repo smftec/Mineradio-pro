@@ -460,8 +460,9 @@ export function registerIpc() {
   ipcMain.handle('update:check', () => updater.checkForUpdates(true));
   ipcMain.handle('update:download', () => updater.downloadUpdate());
   ipcMain.handle('update:install', () => updater.installUpdate());
+  // version 为空串 = 取消跳过(设置页"仍要更新到 vX"入口;此前跳过之后没有任何撤销途径)
   ipcMain.handle('update:skip', (_e, version) => {
-    if (typeof version !== 'string' || !version) return;
+    if (typeof version !== 'string' || version.length > 32) return;
     getStore('config').data.update.skippedVersion = version;
     getStore('config').scheduleSave();
   });
