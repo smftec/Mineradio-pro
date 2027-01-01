@@ -78,19 +78,23 @@ export async function importBackup(parentWin) {
     stores.stats.data = st;
   }
   if (payload.config && isObj(payload.config)) {
-    // 与 Store.load 同一套深合并:旧备份缺的键(含嵌套)由默认值补齐
-    const live = stores.config.data;
-    stores.config.data = deepMerge(structuredClone(stores.config.defaults), payload.config);
-    // 以下设置不取自备份文件(备份可能来自别人的机器或被改过):
+    // 以下设置不取自备份文件(备份可能来自别人的机器或被改过),从传入副本里摘掉,
+    // 再由深合并用当前值补齐 —— 旧备份缺的键(含嵌套)则由默认值补齐(与 Store.load 同一套合并):
     // · 更新设置整体保留当前值 —— 此前只保留 customUrl / skippedVersion,镜像策略却直接
     //   采用备份值,与注释"保留当前更新源配置"的意图相反
-    // · serverPort 属于本机运行态;ffmpeg 路径与翻译端点须通过校验
-    stores.config.data.update = { ...(live.update || {}) };
-    stores.config.data.serverPort = live.serverPort ?? null;
-    stores.config.data.ffmpegPath = sanitizeFfmpegPath(payload.config.ffmpegPath) ?? '';
-    const tr = payload.config.translation;
-    stores.config.data.translation = (isObj(tr) && (!tr.endpoint || isSafeUrl(tr.endpoint)))
-      ? tr : structuredClone(stores.config.defaults.translation);
+    // · serverPort / session 属于本机运行态(导出时就不写入 session,恢复时同样不采用)
+    // · ffmpeg 路径须是绝对 .exe 路径;翻译端点不安全时整段回默认
+    // 合法的翻译设置此前被原样采用,旧备份缺的新键(如 targetLang)不会补齐 —— 现在一并走深合并
+    const live = stores.config.data;
+    const incoming = { ...payload.config };
+    delete incoming.update; delete incoming.serverPort; delete incoming.session;
+    if (!isObj(incoming.translation) || (incoming.translation.endpoint && !isSafeUrl(incoming.translation.endpoint))) delete incoming.translation;
+    incoming.ffmpegPath = sanitizeFfmpegPath(payload.config.ffmpegPath) ?? '';
+    const merged = deepMerge(structuredClone(stores.config.defaults), incoming);
+    merged.update = { ...(live.update || {}) };
+    merged.serverPort = live.serverPort ?? null;
+    merged.session = live.session ?? merged.session;
+    stores.config.data = merged;
   }
   // 整体替换了 .data 引用,_dirty 仍为 false,flushAll 不会写盘 → 必须显式落盘,
   // 否则 1.5s 后的 relaunch 会带着旧 JSON 重启,恢复内容静默回滚

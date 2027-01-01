@@ -99,7 +99,9 @@
   EventTarget.prototype.addEventListener = origAdd;
   EventTarget.prototype.removeEventListener = origRemove;
   out.canvasListeners = { added, removed };
-  out.listenersBalanced = added === removed && added > 0;
+  // 泄漏 = 加了没摘(added > removed)。起始模式本身是着色器模式时,它的引擎在计数开始前就已建好,
+  // 关闭视图时被摘掉的 2 个监听没有对应的计数 —— 多摘不算泄漏,所以断言是"摘的不少于加的"
+  out.listenersBalanced = added > 0 && removed >= added;
   document.getElementById('btn-folia-switch').click();
   let folia = null;
   for (let i = 0; i < 60; i++) {

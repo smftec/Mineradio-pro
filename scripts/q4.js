@@ -16,11 +16,14 @@
   out.snapshotSlim = !('queue' in snap) && !('index' in snap) && !!snap.trackId;
   st.player.stop();
 
-  // ---- 2. 交叉淡入淡出:_fadeTimer 建立→结束→旧源清理 ----
+  // ---- 2. 交叉淡入淡出:手动切歌立即切换(不起淡化);自动续播才淡化 → _fadeTimer 建立→结束→旧源清理 ----
   st.player.crossfade = 2;
   st.player.setQueue(st.tracks.slice(20, 23), 0);
   await sleep(400);
   st.player.next(false);
+  await sleep(300);
+  out.manualSkipInstant = st.player._fadeTimer == null && [st.player._els.A, st.player._els.B].filter((el) => !el.paused).length === 1;
+  st.player.next(true);
   await sleep(300);
   out.crossfadeTimerActive = st.player._fadeTimer != null;
   await sleep(2200);
@@ -59,20 +62,27 @@
   const before = st.tracks.length;
   const added = await window.mpro.invoke('lib:addFolder', folder);
   await sleep(600); // 等 library:changed 广播
-  const dsfTrack = st.tracks.find((t) => t.ext === 'dsf');
+  // 只认测试文件夹里的 DSF:用户曲库自带的 .dsf(如 3 秒的测试音轨)不是本步的产物
+  const isMine = (t) => t.ext === 'dsf' && (t.path || '').includes('mineradio-dsf-test');
+  const dsfTrack = st.tracks.find(isMine);
   out.dsfIndexed = !!dsfTrack && added.ok;
   if (dsfTrack) {
     st.playFromList([dsfTrack], 0);
-    await sleep(1800); // 转码(worker)→ WAV → 播放
-    out.dsfPlaying = st.player.playing && st.player.current?.id === dsfTrack.id;
-    out.dsfDuration = Math.round((st.player.duration || 0) * 100) / 100;
-    out.dsfDurationCorrect = Math.abs((st.player.duration || 0) - 1) < 0.05; // 1 秒
+    // 测试文件只有 1 秒:等到 1.8s 再看早已播完。轮询记录"是否真正进入播放态"与当时的时长
+    let played = false, dur = 0;
+    for (let i = 0; i < 30; i++) {
+      await sleep(100); // 转码(worker)→ WAV → 播放
+      if (st.player.current?.id === dsfTrack.id && st.player.playing) { played = true; dur = st.player.duration || dur; }
+    }
+    out.dsfPlaying = played;
+    out.dsfDuration = Math.round(dur * 100) / 100;
+    out.dsfDurationCorrect = Math.abs(dur - 1) < 0.05; // 1 秒
     st.player.stop();
   }
   // 清理测试文件夹与索引
   await window.mpro.invoke('lib:removeFolder', folder);
   await sleep(400);
-  out.dsfCleaned = !st.tracks.some((t) => t.ext === 'dsf') && st.tracks.length === before;
+  out.dsfCleaned = !st.tracks.some(isMine) && st.tracks.length === before;
 
   return JSON.stringify(out, null, 1);
 })();

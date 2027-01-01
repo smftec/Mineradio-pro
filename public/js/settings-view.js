@@ -76,7 +76,7 @@ export function renderSettings(root, state) {
 
     <div class="set-group">
       <h3>播放</h3>
-      <div class="set-row"><label>交叉淡入淡出</label>
+      <div class="set-row" title="播完一首接下一首时交叉淡化;手动切歌立即切换"><label>交叉淡入淡出</label>
         <input type="range" class="slider" id="set-crossfade" min="0" max="10" step="0.5" value="${cfg.crossfade}">
         <span class="val" id="cf-val">${cfg.crossfade}s</span>
       </div>

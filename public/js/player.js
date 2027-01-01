@@ -166,6 +166,8 @@ export const player = {
     if (!minutes || minutes <= 0) return;
     const ms = minutes * 60 * 1000;
     const start = performance.now();
+    // 对外可见的定时信息(分钟档 / 截止时刻):Folia 面板据此显示当前档位与剩余时间,stopSleepTimer 会清掉
+    this._sleepTimerInfo = { minutes, startedAt: Date.now(), endsAt: Date.now() + ms };
     this._sleepTimer = setInterval(() => {
       if (performance.now() - start >= ms) {
         this.stopSleepTimer();
@@ -193,6 +195,7 @@ export const player = {
   },
   stopSleepTimer() {
     clearInterval(this._sleepTimer); this._sleepTimer = null;
+    this._sleepTimerInfo = null;
     // 取消进行中的渐出:用户主动关闭定时器后音乐不应再被淡出暂停
     if (this._sleepFade) { clearInterval(this._sleepFade); this._sleepFade = null; this._els.A.volume = this.volume; this._els.B.volume = this.volume; }
   },
@@ -248,13 +251,14 @@ export const player = {
     this._emit('state', {});
   },
 
-  playTrackAt(index) {
+  // auto=true 只由自动续播(播完 / 坏文件跳过)传入:交叉淡化仅作用于自动续播,手动切歌立即切换
+  playTrackAt(index, auto = false) {
     if (index < 0 || index >= this.queue.length) return;
     this.index = index;
-    this._load(this.queue[index]);
+    this._load(this.queue[index], auto);
   },
 
-  async _load(track) {
+  async _load(track, auto = false) {
     // 重入保护:快速连续切歌时,旧协程在每个 await 之后发现 token 过期即退出,
     // 不再污染 position/_playStartPos/_fadeTimer(否则统计错乱 + 孤儿淡出定时器)
     const seq = (this._loadSeq = (this._loadSeq || 0) + 1);
@@ -291,7 +295,8 @@ export const player = {
       startPos = lastPos;
     }
     const cf = Math.max(0, this.crossfade || 0);
-    const crossfading = cf > 0 && !prevEl.paused && !!prevEl.src;
+    // 手动切歌不淡化:按了"下一首"旧曲还在渐出,像是没反应;自动续播才交叉淡化
+    const crossfading = auto && cf > 0 && !prevEl.paused && !!prevEl.src;
 
     try {
       nextEl.currentTime = startPos;
@@ -374,7 +379,7 @@ export const player = {
       this._emit('state', {});
       return;
     }
-    this.playTrackAt(i);
+    this.playTrackAt(i, auto);
   },
 
   prev() {
@@ -496,6 +501,7 @@ export const player = {
       }
       this.queue = [this.current, ...rest];
       this.index = 0;
+      this._emit('queue', {}); // 队列顺序已重排:队列视图须跟随(此前只发 state,页面停在旧顺序)
     }
     this._emit('state', {});
   },

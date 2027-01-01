@@ -590,6 +590,8 @@
       + '.local-header{transition:opacity .3s cubic-bezier(.22,1,.36,1),transform .3s cubic-bezier(.22,1,.36,1)!important}'
       + 'body.mineradio-topnav-hidden .local-header{opacity:0!important;transform:translateY(-16px)!important;pointer-events:none!important}'
       + 'button[aria-label="沉浸播放"]{display:none!important}'
+      // ReplayGain 面板本构建不支持(不读取文件里的 ReplayGain 标签,开关只会静默弹回);按其内部控件的 testid 定位整个 fieldset
+      + 'fieldset:has([data-testid="local-replaygain-enabled"]){display:none!important}'
       + '@media(prefers-reduced-motion:reduce){.local-controls,.local-transport{transition-duration:.15s!important}}';
     doc.head.appendChild(style);
   }

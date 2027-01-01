@@ -1111,6 +1111,8 @@ function setTracks(tracks) {
     state.filteredTracks = q ? tracks.filter((t) => searchMatch(t, q)) : null;
     invalidateSortCache(state.filteredTracks);
   }
+  // Folia 适配层的曲库镜像在 state.tracks 更新之后刷新(适配层自己监听事件拿到的是旧快照)
+  window.__refreshFoliaLibrary?.();
 }
 
 // ---------------- 主题 ----------------
@@ -1118,6 +1120,14 @@ state.applyTheme = async function (theme) {
   state.config.theme = theme;
   document.documentElement.dataset.theme = theme;
   await api.invoke('config:set', { theme });
+};
+
+// 定位到设置页的某个分组(Folia 的「翻译设置」入口切回原生界面后使用;双 rAF 等布局与滚动复位完成)
+state.revealSetting = function (selector) {
+  if (this.view !== 'settings') return;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    document.querySelector(selector)?.scrollIntoView({ block: 'start' });
+  }));
 };
 
 state.applyAccent = async function (accent) {
@@ -1182,10 +1192,11 @@ function bindLibraryEvents() {
   // 歌单变更广播(Folia 增删歌单/歌曲后主窗侧边栏与视图同步)
   api.on('pl:changed', () => { reloadPlaylists(); });
   // 库变更的重渲染合并(变更风暴时不逐条整页重渲);弹窗打开期间也不打断输入
+  // 单曲更新/删除同时刷新 Folia 的曲库镜像(标题、封面、幽灵行),与重渲染合并到同一拍
   let libRenderTimer = 0;
   const scheduleLibRender = () => {
     clearTimeout(libRenderTimer);
-    libRenderTimer = setTimeout(() => state.render(), 120);
+    libRenderTimer = setTimeout(() => { state.render(); window.__refreshFoliaLibrary?.(); }, 120);
   };
   api.on('library:changed', ({ tracks }) => {
     setTracks(tracks);

@@ -54,7 +54,8 @@
     sel.blur();
   }
 
-  // 4. 首页 hero 随切歌就地刷新
+  // 4. 首页 hero 随切歌就地刷新(先铺满队列:前面的探针可能留下单曲队列,next() 就换不了歌)
+  st.playFromList(st.tracks, 0);
   st.navigate('home'); await sleep(150);
   const hero0 = document.querySelector('#view-root .home-title')?.textContent;
   st.player.next(); await sleep(450);

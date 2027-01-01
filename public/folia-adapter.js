@@ -7,10 +7,11 @@
   var bridge = null; // 由 app.js 设置:{ player, state, st() 等 }
   window.__setFoliaBridge = function (b) { bridge = b; refreshLibrary(); pushLyrics(); };
 
-  // 曲库变更(导入/删除/重扫/缩略补齐)→ 重建宿主全局并 bump libraryRevision,
-  // 否则 Folia 曲库页永远看不到新导入的歌曲
-  window.mpro.on('library:changed', function () { refreshLibrary(); });
-  window.mpro.on('library:removed', function () { refreshLibrary(); });
+  // 曲库变更(导入/删除/重扫/缩略补齐)→ 重建宿主全局,否则 Folia 曲库页永远看不到新导入的歌曲。
+  // 刷新由 app.js 在 state.tracks 更新之后调用。本脚本先于 app.js 加载,若自己监听 library:changed,
+  // 监听器先于 app.js 的处理器执行,拿到的永远是变更前的旧快照(v3.23 之前即如此:
+  // Folia 里导入看不到新歌、删掉的文件留下点不动的幽灵行)
+  window.__refreshFoliaLibrary = refreshLibrary;
 
   var songWrappers = new Map();   // trackId → 稳定的 song 包装对象
   var favorites = [];             // trackId 列表(缓存)
@@ -57,9 +58,16 @@
 
   function rebuildQueueGlobals() {
     var p = P(); if (!p) return;
-    window.playQueue = (p.queue || []).map(function (t) { return toSong(t); });
+    var queue = (p.queue || []).map(function (t) { return toSong(t); });
+    var cur = p.current ? toSong(p.current) : null;
+    // 队列内容、当前曲与下标都没变且仍是规范包装对象时,保留现有数组:宿主按数组身份递增队列版本,
+    // 每次重建都会让 Folia 重新拉取整页队列(曲库变更风暴里等于持续刷新)
+    if (window.playQueue && window.playQueue.length === queue.length
+      && queue.every(function (w, i) { return window.playQueue[i] === w; })
+      && window.currentIdx === p.index && window.currentLocalSong === cur) return;
+    window.playQueue = queue;
     window.currentIdx = p.index;
-    window.currentLocalSong = p.current ? toSong(p.current) : null;
+    window.currentLocalSong = cur;
     lastBuiltQueueIds = (p.queue || []).map(function (t) { return t.id; });
     queueRevision++;
   }
@@ -123,12 +131,23 @@
     if (p && typeof p.on === 'function') p.on('state', syncVolumeFromPlayer);
   })();
   window.mpro.on('player:state', syncVolumeFromPlayer); // 非主窗宿主(桥转发)场景的兜底
+  // 播放模式:Folia 三态 loop(列表循环)/ shuffle(随机播放)/ single(单曲循环),播放器是
+  // repeat(off|all|one)+shuffle 两个开关。playMode 必须随播放器实时回写:Folia 按它决定
+  // "下一态"与按钮亮灭。v3.23 之前从不回写,每点一次都算出"下一态 = 随机"并重新洗牌,
+  // 单曲循环永远到不了(single 档也错映射成了"不循环"),随机按钮从不亮
+  Object.defineProperty(window, 'playMode', {
+    get: function () {
+      var p = P();
+      return p && p.shuffle ? 'shuffle' : p && p.repeat === 'one' ? 'single' : 'loop';
+    },
+    enumerable: true, configurable: true,
+  });
   window.setPlayMode = function (mode) {
     var p = P(); if (!p) return;
     var m = String(mode || '');
     if (m.indexOf('shuffle') >= 0) { p.setShuffle(true); return; }
-    if (m.indexOf('one') >= 0) { p.setShuffle(false); p.setRepeat('one'); return; }
-    if (m.indexOf('all') >= 0 || m.indexOf('repeat') >= 0) { p.setShuffle(false); p.setRepeat('all'); return; }
+    if (m.indexOf('one') >= 0 || m.indexOf('single') >= 0) { p.setShuffle(false); p.setRepeat('one'); return; }
+    if (m.indexOf('all') >= 0 || m.indexOf('repeat') >= 0 || m.indexOf('loop') >= 0) { p.setShuffle(false); p.setRepeat('all'); return; }
     p.setShuffle(false); p.setRepeat('off');
   };
   window.setPlaybackRate = function (rate) {
@@ -340,31 +359,161 @@
     });
   }
 
-  // ---------- 功能性 stub(优雅降级,不影响核心) ----------
-  window.setSleepTimerMode = function () { return null; };
-  window.commitGaplessSettings = function () {};
+  // ---------- 睡眠定时器 ----------
+  // Folia 五档:off / 15 / 30 / 60(分钟)/ track(播完本曲)。分钟档直接走播放器现成的定时器
+  // (与原生设置页同一机制:到点 3 秒渐出暂停、config.sleepTimer 持久化、重启续跑)。
+  // "播完本曲"只作用于本次会话:在曲目最后 0.45 秒暂停,不给下一首留出声的头。
+  // v3.23 之前这里是空桩:点了按钮,面板状态随即被宿主的 state 事件冲回"关闭"
+  var sleepTrackArmed = false, sleepTrackId = null;
+  function pauseForSleep() {
+    sleepTrackArmed = false;
+    var p = P();
+    if (p && p.playing) p.toggle();
+  }
+  function onSleepTick() {
+    var p = P();
+    if (!sleepTrackArmed || !p || !p.playing || !p.duration) return;
+    if (p.duration - p.position <= 0.45) pauseForSleep();
+  }
+  // 原生设置页起一个倒计时 = 明确的新定时,"播完本曲"随之作废(否则它会在下一首末尾再次暂停,出人意料);
+  // 倒计时期间的档位以它为准。宿主每 200ms 读一次状态,这里顺带完成复位
+  function readSleepState() {
+    var p = P();
+    var info = p && p._sleepTimerInfo; // 仅倒计时期间非空;渐出阶段已清空,由 fading 表示
+    if (info) sleepTrackArmed = false;
+    return {
+      mode: info ? String(info.minutes) : sleepTrackArmed ? 'track' : 'off',
+      dueAt: info ? info.endsAt : 0,
+      fading: !!(p && p._sleepFade),
+    };
+  }
+  Object.defineProperty(window, 'sleepTimerState', { get: readSleepState, enumerable: true, configurable: true });
+  function persistSleep(patch) {
+    if (bridge) window.mpro.invoke('config:set', { sleepTimer: patch }).catch(function () {});
+  }
+  function stopSleep() {
+    var p = P();
+    if (window.__stopSleepTimer) window.__stopSleepTimer(); else if (p) p.stopSleepTimer();
+  }
+  function pauseForSleep() {
+    sleepTrackArmed = false;
+    var p = P();
+    if (p && p.playing) p.toggle();
+  }
+  function onSleepTick() {
+    var p = P();
+    if (!sleepTrackArmed || !p || !p.playing || !p.duration) return;
+    if (p.duration - p.position <= 0.45) pauseForSleep();
+  }
+  window.setSleepTimerMode = function (mode) {
+    var p = P(); if (!p) return null;
+    var m = String(mode || 'off');
+    sleepTrackArmed = false;
+    if (m === 'track') {
+      sleepTrackId = p.current ? p.current.id : null;
+      sleepTrackArmed = true;
+      stopSleep();
+      persistSleep({ minutes: 0 });
+      return;
+    }
+    var minutes = m === 'off' ? 0 : parseInt(m, 10);
+    if (!(minutes > 0)) { stopSleep(); persistSleep({ minutes: 0 }); return; }
+    // 复用 app.js 的入口:到点时的"播放已暂停"提示与原生页一致
+    if (window.__startSleepTimer) window.__startSleepTimer(minutes); else p.startSleepTimer(minutes);
+    persistSleep({ minutes: minutes, endsAt: Date.now() + minutes * 60000 });
+  };
+
+  // ---------- 歌曲过渡(无缝播放开关 + 交叉淡化秒数)----------
+  // 两者都落到播放器的 crossfade:开关关 = 直接切歌(0 秒),开 = 按滑杆秒数交叉淡化(0 秒同样等于关闭)。
+  // 滑杆与原生设置页共用同一个值,双向跟随。v3.23 之前只改本对象,播放器从不跟随
+  var gaplessSeconds = 0, gaplessOn = true;
+  var gapless = {};
+  Object.defineProperty(gapless, 'enabled', {
+    enumerable: true,
+    get: function () { var p = P(); return gaplessOn || !!(p && p.crossfade > 0); },
+    set: function (v) {
+      var p = P(); if (!p) return;
+      if (v) { gaplessOn = true; if (!(p.crossfade > 0)) p.crossfade = gaplessSeconds; }
+      else { gaplessOn = false; if (p.crossfade > 0) gaplessSeconds = p.crossfade; p.crossfade = 0; }
+    },
+  });
+  Object.defineProperty(gapless, 'crossfadeSeconds', {
+    enumerable: true,
+    get: function () { var p = P(); var cf = p ? p.crossfade : 0; return cf > 0 ? cf : gaplessSeconds; },
+    set: function (v) {
+      v = Math.max(0, Math.min(12, Number(v) || 0));
+      gaplessSeconds = v;
+      var p = P();
+      if (p && (gaplessOn || p.crossfade > 0)) p.crossfade = v;
+    },
+  });
+  window.gaplessSettings = gapless;
+  window.commitGaplessSettings = function () {
+    // 与原生设置页一致:改动即落盘(app.js 的 8 秒周期保存是兜底)
+    var p = P();
+    if (p && bridge) window.mpro.invoke('config:set', { crossfade: p.crossfade || 0 }).catch(function () {});
+  };
   window.commitReplayGainSettings = function () {};
-  window.gaplessSettings = { enabled: false };
-  window.setUiLanguage = function () {};
+  window.setUiLanguage = function (lang) { window.uiLanguage = lang === 'en' ? 'en' : 'zh-CN'; };
   window.openLocalFolderImport = function () {
     if (bridge && bridge.addFolderFlow) bridge.addFolderFlow();
   };
   window.openTranslationSourceSettings = function () {
-    if (bridge && bridge.state) bridge.state.navigate('settings');
+    // 翻译设置在原生设置页里(被 Folia 整面盖住):先切回 Mineradio 界面再定位到该分组。
+    // v3.23 之前只做导航,用户看不到任何反应
+    if (window.MineradioFoliaHost && window.MineradioFoliaHost.setInterface) {
+      window.MineradioFoliaHost.setInterface('mineradio');
+    }
+    if (bridge && bridge.state) {
+      bridge.state.navigate('settings');
+      if (bridge.state.revealSetting) bridge.state.revealSetting('#translation-group');
+    }
   };
+  // ---------- 功能性 stub(优雅降级,不影响核心) ----------
   window.syncBeatMapPlaybackCursor = function () {};
   window.beatMapCache = {}; window.djBeatMapCache = {};
   window.getLocalBeatEntry = function () { return null; };
   window.localBeatDiskKey = 'mineradio-beatmap';
   // 宿主启动期即调用 create():必须提供完整表面
+  // 输出设备列表与原生设置页同源(navigator.mediaDevices)。v3.23 之前固定返回空数组,
+  // Folia 的选择框里只剩"系统默认";选择也不持久化,重启回到旧设备
+  var outputDevices = null;
+  function listOutputDevices() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+      return Promise.resolve([{ deviceId: 'default', label: '系统默认' }]);
+    }
+    return navigator.mediaDevices.enumerateDevices().then(function (list) {
+      var seen = {};
+      var devices = [{ deviceId: 'default', label: '系统默认' }].concat(
+        list.filter(function (d) { return d.kind === 'audiooutput' && d.deviceId; })
+          .map(function (d, i) { return { deviceId: d.deviceId, label: d.label || ('输出设备 ' + (i + 1)) }; })
+      ).filter(function (d) { return seen[d.deviceId] ? false : (seen[d.deviceId] = true); });
+      outputDevices = devices;
+      return devices;
+    }).catch(function () { return outputDevices || [{ deviceId: 'default', label: '系统默认' }]; });
+  }
   window.MineradioFoliaAudioSettings = {
     create: function (globalObj) {
       var current = { rate: 1, output: 'default', muted: false };
       return {
-        options: function () { return { devices: [], rate: current.rate, output: current.output, muted: current.muted }; },
+        options: function () {
+          return listOutputDevices().then(function (devices) {
+            return { devices: devices, rate: current.rate, output: current.output, muted: current.muted };
+          });
+        },
         snapshot: function () { return { rate: current.rate, output: current.output, muted: current.muted }; },
         update: function (patch) { if (patch) Object.assign(current, patch); return this.snapshot(); },
-        selectOutput: function (deviceId) { current.output = deviceId || 'default'; if (bridge && bridge.player) bridge.player.setSinkId(current.output); return this.snapshot(); },
+        selectOutput: function (deviceId) {
+          var id = typeof deviceId === 'object' && deviceId ? deviceId.deviceId : deviceId;
+          id = id || 'default';
+          current.output = id;
+          if (bridge && bridge.player) bridge.player.setSinkId(id);
+          if (bridge) {
+            if (bridge.state) bridge.state.sinkId = id;
+            window.mpro.invoke('config:set', { sinkId: id }).catch(function () {});
+          }
+          return Promise.resolve(this.snapshot());
+        },
       };
     },
   };
@@ -411,7 +560,10 @@
     // 轮询上限 50 次(10s):player 永远不就绪时不再无限轮询
     if (!p) { if (++startAttempts < 50) setTimeout(startTracking, 200); return; }
     p.on('queue', rebuildQueueGlobals);
+    p.on('tick', onSleepTick);
     p.on('track', function () {
+      // "播完本曲"的兜底:最后 0.45 秒内没有 timeupdate 就已 ended(极少),新曲起播的瞬间立即暂停
+      if (sleepTrackArmed && sleepTrackId != null && p.current && p.current.id !== sleepTrackId) pauseForSleep();
       rebuildQueueGlobals();
       pushLyrics();
       if (window.MineradioFoliaHost && window.MineradioFoliaHost.noteTrackChanged) {

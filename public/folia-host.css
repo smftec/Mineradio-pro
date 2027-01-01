@@ -1,7 +1,7 @@
 /* 仅保留本构建实际存在的元素所需规则。原版上游 DOM(desktop-window-shell、desktop-titlebar、
    folia-titlebar-controls、folia-floating-* 系列、fullscreen-diy-zone、top-right、update-modal 等)在本构建
    中不存在,相关 61 行死规则已移除(2026-11-28 全量核实:index.html 与 JS 动态创建均无这些节点)。
-   主 UI 隐藏由 app.css 的 body.folia-interface-active #playerbar/#body/#toast-wrap 承担。
+   主 UI 隐藏由 app.css 的 body.folia-interface-active #playerbar/#body/#toast-wrap 承担;其中提示条由下方规则重新放开。
    注意:注释里绝不能出现"星号后面紧跟斜杠"的写法。此前类名 folia-floating-*(带通配星号)后面
    直接跟了斜杠,注释在那里提前终止,后面的说明文字被当成选择器,把紧随其后的
    #folia-interface 基础规则整条吞掉,Folia 容器因此失去 position:fixed,界面退化成
@@ -25,4 +25,8 @@ body.desktop-shell #folia-interface{top:44px}
 body.desktop-shell.desktop-fullscreen #folia-interface,html:fullscreen body.desktop-shell #folia-interface{top:0}
 body.folia-interface-active,body.folia-interface-active.cursor-hidden,body.folia-interface-active.cursor-hidden *{cursor:auto!important}
 body.folia-interface-active [data-folia-switch]{cursor:pointer!important}
+/* Folia 模式下原生提示条保持可见:导入结果、定时器到点、坏文件跳过、文件夹离线等反馈只走 toast,
+   随主 UI 一起隐藏等于在 Folia 里做任何事都没有结果反馈(其 z-index 500 本就高于 Folia 层的 450)。
+   多一级 html 选择器,压过 app.css 里的同特异性隐藏规则 */
+html body.folia-interface-active #toast-wrap{visibility:visible}
 @media(prefers-reduced-motion:reduce){#folia-frame{transition:none}}
