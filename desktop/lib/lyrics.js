@@ -91,6 +91,14 @@ export function findExternalLyric(trackPath) {
 // 返回 { source: 'external'|'embedded'|null, lines }
 const EXT_LYRIC_MAX = 8 * 1024 * 1024; // 同目录误放超大文件(视频/整库压缩包)时不读入内存
 
+// 纯文本歌词(没有时间戳):按曲目时长均匀铺开,让各处的歌词都能逐行跟随进度。
+// 此前 time 只有 0 / -1 —— 原生歌词视图只能整页静态显示、不能跟随也不能点行跳转,
+// 桌面歌词直接判定"暂无歌词",Folia 则按固定 4 秒推进(短歌唱不完、长歌早早结束)
+function timedPlain(texts, duration) {
+  const step = duration > 0 && Number.isFinite(duration) ? duration / texts.length : 4;
+  return texts.map((text, i) => ({ time: +(i * step).toFixed(3), text, words: null }));
+}
+
 export function getLyrics(track) {
   if (!track?.path) return { source: null, lines: [] }; // path 缺失时 findExternalLyric 会 TypeError
   const extPath = findExternalLyric(track.path);
@@ -106,18 +114,16 @@ export function getLyrics(track) {
         const lines = parseLrc(text);
         if (lines.length) return { source: 'external', file: extPath, lines };
         // 无时间戳的纯文本歌词
-        const plain = text.split(/\r\n|\n|\r/).map((s) => s.trim()).filter(Boolean)
-          .map((t, i) => ({ time: i === 0 ? 0 : -1, text: t, words: null }));
-        if (plain.length) return { source: 'external', file: extPath, lines: plain, plain: true };
+        const plain = text.split(/\r\n|\n|\r/).map((s) => s.trim()).filter(Boolean);
+        if (plain.length) return { source: 'external', file: extPath, lines: timedPlain(plain, track.duration), plain: true };
       }
     } catch { /* 落入内嵌 */ }
   }
   if (track.lyrics) {
     const lines = parseLrc(track.lyrics);
     if (lines.length) return { source: 'embedded', lines };
-    const plain = track.lyrics.split(/\r\n|\n|\r/).map((s) => s.trim()).filter(Boolean)
-      .map((t, i) => ({ time: i === 0 ? 0 : -1, text: t, words: null }));
-    if (plain.length) return { source: 'embedded', lines: plain, plain: true };
+    const plain = track.lyrics.split(/\r\n|\n|\r/).map((s) => s.trim()).filter(Boolean);
+    if (plain.length) return { source: 'embedded', lines: timedPlain(plain, track.duration), plain: true };
   }
   return { source: null, lines: [] };
 }

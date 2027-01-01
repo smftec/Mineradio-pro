@@ -151,14 +151,14 @@ function ensureDelegation() {
       if (t) st.enqueue(t);
       return;
     }
-    if (e.target.closest('.act-menu')) {
-      // 必须阻止冒泡:document 上的 click 监听会在同一事件里把刚打开的菜单又关掉
-      // (逐行绑定时代带 stopPropagation,改事件委托时丢失 → ⋯ 按钮点了菜单开又关)
-      e.stopPropagation();
-      const t = tableCtx.tracks.find((x) => x.id === id);
-      if (t) st.showTrackMenu(e, t, tableCtx.playlistId);
-      return;
-    }
+      if (e.target.closest('.act-menu')) {
+        // 必须阻止冒泡:document 上的 click 监听会在同一事件里把刚打开的菜单又关掉
+        // (逐行绑定时代带 stopPropagation,改事件委托时丢失 → ⋯ 按钮点了菜单开又关)
+        e.stopPropagation();
+        const t = tableCtx.tracks.find((x) => x.id === id);
+        if (t) st.showTrackMenu(e, t, tableCtx.playlistId, tableCtx.tracks);
+        return;
+      }
     if (e.target.closest('.t-actions')) return;
     const artistCell = e.target.closest('.t-artist');
     if (artistCell) { st.navigate('artists', { value: artistCell.dataset.artist }); return; }
@@ -180,7 +180,7 @@ function ensureDelegation() {
       return;
     }
     const t = tableCtx.tracks.find((x) => x.id === tr.dataset.id);
-    if (t) st.showTrackMenu(e, t, tableCtx.playlistId);
+    if (t) st.showTrackMenu(e, t, tableCtx.playlistId, tableCtx.tracks);
   });
 }
 
@@ -507,9 +507,7 @@ function viewGroupDetail(root, state, kind, value) {
   setupIncrementalList(root, state, sorted);
   bindBack(root, state);
   root.querySelector('#btn-play-all')?.addEventListener('click', () => state.playAll(sorted));
-  root.querySelector('#btn-shuffle-all')?.addEventListener('click', () => {
-    if (sorted.length) state.playFromList(sorted, Math.floor(Math.random() * sorted.length));
-  });
+  root.querySelector('#btn-shuffle-all')?.addEventListener('click', () => state.playShuffle(sorted));
   // 艺术家页专辑卡导航 + 播放:走 #view-root 事件委托(card-play/[data-nav]),动态插入同样覆盖
 }
 
@@ -657,9 +655,7 @@ export function renderRecordWall(root, state) {
     <div class="wall-stage"><div class="wall-grid">
       ${albums.slice(0, GRID_PAGE).map(cardHtml).join('')}
     </div></div>`;
-  root.querySelector('#wall-play-all')?.addEventListener('click', () => {
-    if (albums.length) state.playFromList(albums, Math.floor(Math.random() * albums.length));
-  });
+  root.querySelector('#wall-play-all')?.addEventListener('click', () => state.playShuffle(albums));
   setupIncrementalGrid(root, albums, cardHtml, '.wall-grid');
 }
 

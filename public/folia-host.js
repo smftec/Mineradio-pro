@@ -694,6 +694,15 @@
     tickTimer = 0; audioTimer = 0;
     if (!active) lyricsSignatureCache = null;
   }
+  // 歌词就绪 / 更换时由适配层调用:取消 700ms 节流并立刻推送。此前切歌后歌词要等到下一个节流
+  // 窗口才送达(实测 175–617ms),而数据本身在 1ms 内就已就绪
+  function noteLyricsChanged() {
+    lastLyricsAt = 0; lastLyricsSignature = ''; lyricsSignatureCache = null;
+    if (!active || !ready) return;
+    // 取消排队中的常规 tick 立即执行:否则仍要等它到期(实测 110–190ms);tick 结束时会自行重排
+    if (tickTimer) { global.clearTimeout(tickTimer); tickTimer = 0; }
+    tick();
+  }
   function tick() {
     tickTimer = 0; if (!active) return;
     try {
@@ -1004,7 +1013,8 @@
   }
   global.isFoliaInterfaceActive = function () { return active; };
   global.MineradioFoliaHost = Object.freeze({
-    setInterface: setInterface, getState: getState, noteTrackChanged: queueTrackChange, version: VERSION
+    setInterface: setInterface, getState: getState, noteTrackChanged: queueTrackChange,
+    noteLyricsChanged: noteLyricsChanged, version: VERSION
   });
   global.addEventListener('message', onMessage);
   // Same-origin child preferences use the host's desktop backup, including across port changes.

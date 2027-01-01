@@ -327,10 +327,18 @@
 
   // ---------- 歌词 ----------
   // 宿主格式:{ t, duration, text, translation, words: [{t, d, text}], fallback }
+  // 歌词到了就让宿主立刻推送(宿主自己的 700ms 节流让切歌后的歌词晚到 175–617ms)
+  function notifyLyricsChanged() {
+    if (window.MineradioFoliaHost && window.MineradioFoliaHost.noteLyricsChanged) {
+      window.MineradioFoliaHost.noteLyricsChanged();
+    }
+  }
   function pushLyrics() {
     var p = P(), s = S();
     if (!p || !s || !p.current) { window.lyricsLines = []; return; }
     var tid = p.current.id;
+    // 切歌瞬间先清空:新曲目不得顶着上一首的歌词(响应到达前宿主的 tick 可能正好推送)
+    window.lyricsLines = [];
     window.mpro.invoke('lyrics:get', tid).then(function (res) {
       // 竞态守卫:响应返回时可能已切歌,旧歌词不得覆盖新曲目
       var cur = P() && P().current;
@@ -353,9 +361,10 @@
       }
       window.lyricsLines = mapped;
       window.lyricRowTranslationRevision = (window.lyricRowTranslationRevision || 0) + 1;
+      notifyLyricsChanged();
     }).catch(function () {
       var cur = P() && P().current;
-      if (cur && cur.id === tid) window.lyricsLines = []; // 只清自己发起的失败,不清已到的新歌词
+      if (cur && cur.id === tid) { window.lyricsLines = []; notifyLyricsChanged(); } // 只清自己发起的失败,不清已到的新歌词
     });
   }
 

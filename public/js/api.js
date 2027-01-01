@@ -18,7 +18,9 @@ try {
 }
 
 export function mediaUrl(path) {
-  return `mpro://media/?path=${encodeURIComponent(path)}`;
+  // 单引号一并转成 %27:这个 URL 还会被写进 CSS 的 url('...')(详情页与歌词视图的背景模糊),
+  // 路径里的撇号会提前结束 CSS 字符串,整条声明失效;协议侧 searchParams 解码时 %27 还原为撇号
+  return `mpro://media/?path=${encodeURIComponent(path).replace(/'/g, '%27')}`;
 }
 
 // track.cover 由主进程保存为封面缓存的绝对路径

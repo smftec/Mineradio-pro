@@ -549,11 +549,13 @@ export const player = {
     }).catch(() => {});
   },
   startSessionSaver() {
-    // 变更检测:暂停/无变化周期不再每 5 秒写一次盘(config.json 的 scheduleSave 会真正落盘)
+    // 变更检测:暂停/无变化周期不再每 5 秒写一次盘(config.json 的 scheduleSave 会真正落盘)。
+    // 进度只按 30 秒粒度参与签名:会话的 position 字段没有任何消费方(续播位置来自统计模块),
+    // 按秒参与签名等于播放期间每 5 秒落盘一次 config.json(实测 20 秒内 4 次)
     let lastSig = '';
     setInterval(() => {
       if (!this.current) return;
-      const sig = `${this.current.id}|${this.queue.length}|${this.index}|${Math.floor(this.position)}`;
+      const sig = `${this.current.id}|${this.queue.length}|${this.index}|${Math.floor(this.position / 30)}`;
       if (sig === lastSig) return;
       lastSig = sig;
       this.saveSession();

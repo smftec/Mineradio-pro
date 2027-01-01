@@ -91,10 +91,7 @@ const view = {
       box.innerHTML = '<div class="empty" style="padding:60px"><img class="empty-art small" src="./assets/empty-music.png" alt="" draggable="false"><div class="empty-title">暂无歌词</div></div>';
       return;
     }
-    if (res.plain) {
-      box.innerHTML = this.lines.map((l) => `<div class="lv-line" style="cursor:default">${esc(l.text)}</div>`).join('');
-      return;
-    }
+    // 纯文本歌词由主进程按时长均匀铺开了时间(v3.24):与带时间戳的歌词走同一条路径,可跟随、可点行跳转
     box.innerHTML = this.lines.map((l, i) => {
       // 行间 3D 漂浮错落偏移(伪随机,基于行索引)
       const bx = ((i * 37) % 5 - 2) * 5;

@@ -130,6 +130,12 @@ function playTracks(tracks, startIndex) {
 
 state.playAll = (tracks) => playTracks(tracks, 0);
 state.playFromList = (tracks, idx) => playTracks(tracks, idx);
+// 随机播放:从任意一首开始并开启随机模式。此前只是"随机选一首起播",后面的歌仍按顺序播放
+state.playShuffle = (tracks) => {
+  if (!tracks?.length) return;
+  playTracks(tracks, Math.floor(Math.random() * tracks.length));
+  player.setShuffle(true);
+};
 state.enqueue = (t) => {
   player.enqueue(t);
   toast(`已加入队列:${t.title}`);
@@ -642,6 +648,9 @@ state.deletePlaylist = function (pl) {
 async function reloadPlaylists() {
   state.playlists = await api.invoke('pl:list');
   renderNavPlaylists();
+  // 正在显示的歌单视图要跟着重绘:此前只刷新侧栏 —— "从歌单移除"后那一行留在页面上,
+  // 换个视图再回来才消失(pl:changed 触发的重载与菜单里的 render() 存在竞态,render 先于新数据到达)
+  if (state.view === 'playlist' || state.view === 'playlists') state.render();
 }
 
 function renderNavPlaylists() {
@@ -963,10 +972,12 @@ function openCtxMenu(e, items) {
   menu.querySelector('.ctx-item')?.focus({ preventScroll: true });
 }
 
-state.showTrackMenu = function (e, track, playlistId) {
+state.showTrackMenu = function (e, track, playlistId, list) {
   if (!track) return;
+  // 与点击行一致:在所在列表的上下文里起播。此前把整条队列替换成这一首,播完即停
+  const at = Array.isArray(list) ? list.findIndex((t) => t.id === track.id) : -1;
   const items = [
-    { label: '播放', icon: 'play', act: () => state.playFromList([track], 0) },
+    { label: '播放', icon: 'play', act: () => state.playFromList(at >= 0 ? list : [track], Math.max(0, at)) },
     { label: '下一首播放', icon: 'next', act: () => { player.addNext(track); toast(`已排到下一首:${track.title}`); } },
     { label: '加入队列', icon: 'queue', act: () => state.enqueue(track) },
     { sep: true },
@@ -1001,7 +1012,7 @@ state.showTrackMenu = function (e, track, playlistId) {
       icon: 'remove',
       act: async () => {
         await api.invoke('pl:removeTrack', playlistId, track.id);
-        state.render();
+        await reloadPlaylists(); // 数据到达后再重绘歌单视图(直接 render 会画出去掉的那一行)
       },
     });
   }

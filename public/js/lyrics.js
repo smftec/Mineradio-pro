@@ -6,7 +6,6 @@ function esc(str) {
 }
 
 let lines = [];
-let isPlain = false;
 let trackId = null;
 let loadSeq = 0;      // 加载代次:过期响应丢弃,同时天然去重(重复加载不再叠加)
 let lastPos = null;   // 最近一次 tick 的进度(歌词加载完成后按它同步一次当前行)
@@ -31,8 +30,9 @@ async function loadLyrics(tid) {
   if (!tid) { setIdle(); return; }
   const res = await api.invoke('lyrics:get', tid).catch(() => null);
   if (seq !== loadSeq) return; // 期间又切歌:由最新一次加载负责
+  // 纯文本歌词的时间由主进程按时长均匀铺开(v3.24):与普通歌词一样逐行跟随。
+  // 此前对纯文本直接显示"暂无歌词"——明明有歌词,桌面歌词却什么都不显示
   lines = (res && res.lines) || [];
-  isPlain = !!(res && res.plain);
   // 换曲后序号必须复位,否则新曲首行恰好等于上一曲停留行时走"同行更新"分支不渲染
   lastIdx = -2;
   setIdle();
@@ -41,7 +41,7 @@ async function loadLyrics(tid) {
 }
 
 function setIdle() {
-  line1.textContent = isPlain || !lines.length ? '♪ 暂无歌词' : '♪';
+  line1.textContent = lines.length ? '♪' : '♪ 暂无歌词';
   line1.classList.add('idle');
   line2.textContent = '';
 }
@@ -80,7 +80,7 @@ function renderLine(el, line, pos, active) {
 
 let lastIdx = -2;
 function sync(pos) {
-  if (!lines.length || isPlain) return;
+  if (!lines.length) return;
   const idx = findIndex(pos);
   if (idx === lastIdx) {
     // 同一行内更新逐字
